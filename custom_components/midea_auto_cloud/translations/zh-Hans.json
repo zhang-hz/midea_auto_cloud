@@ -3657,6 +3657,27 @@
           "8": "待机",
           "32": "待机"
         }
+      },
+      "comp_target_freq": {
+        "name": "压缩机目标频率"
+      },
+      "comp_actual_freq": {
+        "name": "压缩机实际频率"
+      },
+      "outdoor_fan_speed": {
+        "name": "外风机转速"
+      },
+      "outdoor_fan_speed_set": {
+        "name": "外风机设定转速"
+      },
+      "eev_opening": {
+        "name": "电子膨胀阀开度"
+      },
+      "energy_need": {
+        "name": "能力需求"
+      },
+      "indoor_energy_need": {
+        "name": "内机能力需求"
       }
     },
     "light": {

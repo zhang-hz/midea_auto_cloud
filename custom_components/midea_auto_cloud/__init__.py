@@ -301,8 +301,16 @@ async def load_device_config(
     try:
         from .device_mapping._cloud_stats import merge_cloud_stats_mapping
     except ImportError:
-        return json_data
-    return merge_cloud_stats_mapping(json_data, device_type)
+        merged = json_data
+    else:
+        merged = merge_cloud_stats_mapping(json_data, device_type) or json_data
+
+    # 0x30 (outdoor unit) data is not part of the default queries; add it so
+    # the compressor/outdoor fields can be decoded. T0xAC/T0x44 codecs support
+    # the "out_run_status" query type.
+    from .core.query_utils import ensure_out_run_status_query
+
+    return ensure_out_run_status_query(merged, device_type)
 
 
 async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry):

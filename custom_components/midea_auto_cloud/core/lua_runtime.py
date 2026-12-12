@@ -6,6 +6,7 @@ import traceback
 
 import lupa
 
+from .extra_fields import extract_extra_fields
 from .logger import MideaLogger
 
 
@@ -167,7 +168,12 @@ class MideaCodec(LuaRuntime):
         try:
             result = self.data_to_json(json_str)
             status = json.loads(result)
-            return status.get("status")
+            decoded = status.get("status") or {}
+            # Only append fields the vendor codec did not return; official
+            # values (0, false, "off", ...) are never overwritten.
+            for key, value in extract_extra_fields(self._device_type, data).items():
+                decoded.setdefault(key, value)
+            return decoded
         except lupa.LuaError as e:
             MideaLogger.error(f"LuaRuntimeError in decode_status {data}: {repr(e)}")
         return None

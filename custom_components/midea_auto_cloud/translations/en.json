@@ -3324,6 +3324,27 @@
           "8": "Standby",
           "32": "Standby"
         }
+      },
+      "comp_target_freq": {
+        "name": "Compressor target frequency"
+      },
+      "comp_actual_freq": {
+        "name": "Compressor actual frequency"
+      },
+      "outdoor_fan_speed": {
+        "name": "Outdoor fan speed"
+      },
+      "outdoor_fan_speed_set": {
+        "name": "Outdoor fan set speed"
+      },
+      "eev_opening": {
+        "name": "EEV opening"
+      },
+      "energy_need": {
+        "name": "Energy need"
+      },
+      "indoor_energy_need": {
+        "name": "Indoor energy need"
       }
     },
     "light": {
