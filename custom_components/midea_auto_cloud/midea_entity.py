@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from enum import IntEnum
 from typing import Any
 
@@ -23,6 +25,7 @@ class Rationale(IntEnum):
     LESS = 2
 
 _YES_NO_VALUES = frozenset({"yes", "no"})
+_ON_OFF_VALUES = frozenset({"on", "off"})
 
 
 class MideaEntity(CoordinatorEntity[MideaDataUpdateCoordinator], Entity):
@@ -190,51 +193,75 @@ class MideaEntity(CoordinatorEntity[MideaDataUpdateCoordinator], Entity):
 
     # ===== Unified helpers migrated from legacy entity base =====
     def _get_nested_value(self, attribute_key: str | None) -> Any:
-        """Get nested value from device attributes using dot notation.
-        
-        Supports both flat and nested attribute access.
-        Examples: 'power', 'eco.status', 'temperature.room'
+        """Get value from device attributes.
+
+        Resolution order for dotted keys:
+        1. Exact flat key with a real value (literal ``mode.current``)
+        2. Nested path (``mode`` → ``current``)
+        3. Underscore flat key (``mode_current``)
+        4. Exact flat key even if None (preset placeholders)
+
+        Mapping setup may preset dotted keys to None (e.g. ``temperature.room``).
+        Those must not shadow a live nested payload under ``temperature.room``.
         """
         if attribute_key is None:
             return None
-        
-        # Handle nested attributes with dot notation
-        if '.' in attribute_key:
-            keys = attribute_key.split('.')
-            value = self.device_attributes
-            try:
-                for key in keys:
-                    if isinstance(value, dict):
-                        value = value.get(key)
-                    else:
-                        return None
-                return value
-            except (KeyError, TypeError):
-                return None
-        else:
-            # Handle flat attributes
-            return self.device_attributes.get(attribute_key)
+
+        attrs = self.device_attributes
+        if not isinstance(attrs, dict):
+            return None
+
+        if attribute_key in attrs:
+            exact = attrs[attribute_key]
+            # Non-None exact wins (flat #216-style literal dotted keys).
+            # None may be only a mapping preset — keep looking.
+            if exact is not None or "." not in attribute_key:
+                return exact
+
+        if "." not in attribute_key:
+            return None
+
+        value: Any = attrs
+        for key in attribute_key.split("."):
+            if isinstance(value, dict) and key in value:
+                value = value[key]
+            else:
+                underscore = attrs.get(attribute_key.replace(".", "_"))
+                if underscore is not None:
+                    return underscore
+                # Fall back to preset exact key (None) if nothing else matched
+                return attrs.get(attribute_key)
+        return value
 
     def _coerce_on_off(self, value: Any) -> bool | None:
         """Normalize common on/off wire formats to bool."""
         if isinstance(value, bool):
             return value
-        if isinstance(value, (int, float)) and int(value) in (0, 1):
-            return bool(int(value))
+        if isinstance(value, (int, float)):
+            # Devices report levels like 0/100 for off/on; nonzero means on.
+            return value != 0
         if isinstance(value, str):
             normalized = value.lower()
-            if normalized in ("yes", "on", "true", "1"):
+            if normalized in ("yes", "on", "true"):
                 return True
-            if normalized in ("no", "off", "false", "0"):
+            if normalized in ("no", "off", "false", "invalid", "unknown"):
                 return False
+            try:
+                return float(normalized) != 0
+            except ValueError:
+                return None
         return None
 
     def _on_off_wire_value(self, turn_on: bool, attribute_key: str | None = None) -> Any:
         """Return the on/off value to send, matching the device's wire format."""
         if attribute_key:
             current = self._get_nested_value(attribute_key)
-            if isinstance(current, str) and current.lower() in _YES_NO_VALUES:
-                return "yes" if turn_on else "no"
+            if isinstance(current, str):
+                normalized = current.lower()
+                if normalized in _YES_NO_VALUES:
+                    return "yes" if turn_on else "no"
+                if normalized in _ON_OFF_VALUES:
+                    return "on" if turn_on else "off"
         return self._rationale[int(turn_on)]
 
     def _get_status_on_off(self, attribute_key: str | None) -> bool:
@@ -300,7 +327,7 @@ class MideaEntity(CoordinatorEntity[MideaDataUpdateCoordinator], Entity):
                 if state_value is None:
                     match = False
                     break
-                if rationale is Rationale.EQUALLY and state_value != value:
+                if rationale is Rationale.EQUALLY and not self._values_equal_soft(state_value, value):
                     match = False
                     break
                 if rationale is Rationale.GREATER and state_value < value:
@@ -313,6 +340,25 @@ class MideaEntity(CoordinatorEntity[MideaDataUpdateCoordinator], Entity):
                 return index
         return None
 
+    def _values_equal_soft(self, state_value: Any, expected: Any) -> bool:
+        """Loose equality for wire formats (on/off aliases, numeric strings).
+
+        Numeric multi-level codes (e.g. T0x21 run_mode 1=fan / 2=cool / 3=heat)
+        must compare as numbers first. Coercing every nonzero value to "on" would
+        make cool/heat/dry all soft-match fan_only (#249).
+        """
+        if state_value == expected:
+            return True
+        try:
+            return float(state_value) == float(expected)
+        except (TypeError, ValueError):
+            pass
+        state_on_off = self._coerce_on_off(state_value)
+        expected_on_off = self._coerce_on_off(expected)
+        if state_on_off is not None and expected_on_off is not None:
+            return state_on_off == expected_on_off
+        return str(state_value) == str(expected)
+
     def _dict_get_selected(self, key_of_dict: dict, rationale: Rationale = Rationale.EQUALLY):
         for mode, status in key_of_dict.items():
             match = True
@@ -321,7 +367,7 @@ class MideaEntity(CoordinatorEntity[MideaDataUpdateCoordinator], Entity):
                 if state_value is None:
                     match = False
                     break
-                if rationale is Rationale.EQUALLY and state_value != value:
+                if rationale is Rationale.EQUALLY and not self._values_equal_soft(state_value, value):
                     match = False
                     break
                 if rationale is Rationale.GREATER and state_value < value:
@@ -347,6 +393,42 @@ class MideaEntity(CoordinatorEntity[MideaDataUpdateCoordinator], Entity):
     async def async_set_attributes(self, attributes: dict) -> None:
         """Set multiple device attributes."""
         await self.coordinator.async_set_attributes(attributes)
+
+    async def _async_send_pre_command(self) -> None:
+        """Send an optional prerequisite command before the real one.
+
+        Some devices ignore delayed-start/cancel frames while powered off.
+        A mapping can set ``pre_command`` (e.g. ``{"power": "on"}``) and
+        ``pre_command_wait`` so the entity powers the unit on first.
+        """
+        pre_command = self._config.get("pre_command")
+        if not isinstance(pre_command, dict) or not pre_command:
+            return
+        # Always send the prerequisite command: the local optimistic power
+        # state can be stale, and devices ignore appointment frames while off.
+        # Callers that need a stable value must snapshot it before this await.
+        await self.async_set_attributes(pre_command)
+        await asyncio.sleep(float(self._config.get("pre_command_wait", 1.0)))
+
+    def _resolve_command_templates(
+        self, command: dict, values: dict | None = None
+    ) -> dict:
+        """Resolve ``{attribute}`` placeholders from captured or current values."""
+        captured = values if values is not None else {}
+        resolved = {}
+        for key, value in command.items():
+            if isinstance(value, str):
+                for attribute in re.findall(r"\{([A-Za-z0-9_]+)\}", value):
+                    if attribute in captured:
+                        replacement = captured[attribute]
+                    else:
+                        replacement = self._get_nested_value(attribute)
+                    if replacement is not None:
+                        value = value.replace(
+                            "{" + attribute + "}", str(replacement)
+                        )
+            resolved[key] = value
+        return resolved
 
     async def async_send_command(self, cmd_type: int, cmd_body: str) -> None:
         """Send a command to the device."""

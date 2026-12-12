@@ -1,5 +1,3 @@
-import json
-
 from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
     BinarySensorDeviceClass,
@@ -12,7 +10,6 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .midea_entity import MideaEntity
 from .platform_setup import async_setup_platform_entities
-
 
 
 async def async_setup_entry(

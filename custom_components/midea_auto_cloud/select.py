@@ -45,6 +45,7 @@ class MideaSelectEntity(MideaEntity, SelectEntity):
         self._key_options = self._config.get("options") or {}
         self._status_key = self._config.get("status_key")
         self._ignore_values = self._config.get("ignore_values") or []
+        self._include_current = self._config.get("include_current") or []
         self._last_option: str | None = None
 
     @property
@@ -89,10 +90,23 @@ class MideaSelectEntity(MideaEntity, SelectEntity):
                 if self._is_ignored_value(state_value):
                     return None, True
                 try:
-                    if isinstance(value, int) and state_value != value:
-                        match = False
-                        break
-                    if isinstance(value, str) and str(state_value) != value:
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        try:
+                            if float(state_value) != float(value):
+                                match = False
+                                break
+                            continue
+                        except (TypeError, ValueError):
+                            match = False
+                            break
+                    if isinstance(value, str):
+                        if str(state_value) == value:
+                            continue
+                        try:
+                            if float(state_value) == float(value):
+                                continue
+                        except (TypeError, ValueError):
+                            pass
                         match = False
                         break
                 except (TypeError, ValueError):
@@ -144,6 +158,12 @@ class MideaSelectEntity(MideaEntity, SelectEntity):
             merged_command.update(new_status)
         if command and isinstance(command, dict):
             merged_command.update(command)
+        for attr in self._include_current:
+            if attr in merged_command:
+                continue
+            current_value = self._get_nested_value(attr)
+            if current_value is not None:
+                merged_command[attr] = current_value
         if merged_command:
             await self.async_set_attributes(merged_command)
         else:

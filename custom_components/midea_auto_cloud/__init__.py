@@ -91,6 +91,12 @@ def remove_device_config(hass: HomeAssistant, sn8):
         pass
 
 
+# Cloud often fills blank SN8 for subdevices (panels, curtains, etc.).
+# Matching that placeholder as a real sn8 key would skip category defaults
+# (issue #271: T0x21 electric-curtain hit the empty "00000000" profile).
+_PLACEHOLDER_SN8 = frozenset({"", "0", "00000000"})
+
+
 def get_device_mapping(
         device_mappings: dict,
         device_type: int,
@@ -118,8 +124,8 @@ def get_device_mapping(
                 result = config
                 break
 
-    # 2. 如果还没匹配到，再按 sn8 规则匹配
-    if result is None and sn8:
+    # 2. 如果还没匹配到，再按 sn8 规则匹配（跳过占位 sn8）
+    if result is None and sn8 and str(sn8) not in _PLACEHOLDER_SN8:
         for key, config in device_mappings.items():
             # 直接等于 / tuple 包含 / 正则匹配
             if (
@@ -148,15 +154,124 @@ def get_device_mapping(
     return result
 
 
-async def load_device_config(hass: HomeAssistant, device_type, sn8, subtype=None, category=None):
-    # def _ensure_dir_and_load(path_dir: str, path_file: str):
-    #     os.makedirs(path_dir, exist_ok=True)
-    #     return load_json(path_file, default={})
+def _home_display_name(home_info, home_id) -> str:
+    if isinstance(home_info, dict):
+        raw = home_info.get("name") or home_info.get("homeName")
+    else:
+        raw = home_info
+    if raw is None or raw == "":
+        return f"家庭 {home_id}"
+    # Match config_flow normalization so names with spaces/NBSP stay stable.
+    normalized = re.sub(r"\s+", " ", str(raw), flags=re.UNICODE).strip()
+    return normalized or f"家庭 {home_id}"
 
-    # config_dir = hass.config.path(CONFIG_PATH)
-    # config_file = hass.config.path(f"{CONFIG_PATH}/{sn8}.json")
-    # raw = await hass.async_add_executor_job(_ensure_dir_and_load, config_dir, config_file)
 
+def _match_home_ids(selected_homes: list, homes: dict) -> list:
+    home_ids = []
+    for selected_home in selected_homes:
+        for key in (
+            selected_home,
+            str(selected_home),
+            int(selected_home) if str(selected_home).isdigit() else None,
+        ):
+            if key is not None and key in homes and key not in home_ids:
+                home_ids.append(key)
+                break
+    return home_ids
+
+
+def _resolve_home_ids(
+    hass: HomeAssistant,
+    config_entry: ConfigEntry,
+    selected_homes: list,
+    homes: dict,
+) -> list:
+    """Resolve configured home ids against the live cloud home list.
+
+    Older releases could persist placeholder ids (e.g. ``1``) when the cloud
+    API was unavailable during setup. Recover by name, sole-home fallback, or
+    all-homes fallback, then migrate the config entry to real homegroup ids.
+    """
+    if not homes:
+        return []
+    if not selected_homes:
+        return list(homes.keys())
+
+    home_ids = _match_home_ids(selected_homes, homes)
+    if home_ids:
+        return home_ids
+
+    configured_name = config_entry.data.get("home_name", "")
+    if configured_name:
+        for hid, info in homes.items():
+            if _home_display_name(info, hid) == configured_name:
+                home_ids = [hid]
+                break
+
+    if not home_ids:
+        for name in config_entry.data.get("home_names", {}).values():
+            for hid, info in homes.items():
+                if _home_display_name(info, hid) == name and hid not in home_ids:
+                    home_ids.append(hid)
+
+    if not home_ids and len(homes) == 1:
+        home_ids = list(homes.keys())
+        MideaLogger.warning(
+            f"Configured home id(s) {selected_homes} not found; "
+            f"using sole available home {home_ids[0]}"
+        )
+
+    if not home_ids:
+        MideaLogger.warning(
+            f"Configured home id(s) {selected_homes} not found in {list(homes.keys())}; "
+            f"falling back to all available homes"
+        )
+        home_ids = list(homes.keys())
+
+    if home_ids and not _match_home_ids(selected_homes, homes):
+        new_data = dict(config_entry.data)
+        new_data[CONF_SELECTED_HOMES] = [home_ids[0]]
+        new_data["all_selected_homes"] = home_ids
+        new_data["home_names"] = {
+            str(hid): _home_display_name(homes[hid], hid) for hid in home_ids
+        }
+        new_data["home_name"] = new_data["home_names"][str(home_ids[0])]
+        title_prefix = config_entry.data.get(CONF_ACCOUNT, "")
+        if " | " in config_entry.title:
+            title_prefix = config_entry.title.split(" | ", 1)[0]
+        hass.config_entries.async_update_entry(
+            config_entry,
+            title=f"{title_prefix} | {new_data['home_name']}",
+            data=new_data,
+        )
+        MideaLogger.info(
+            f"Migrated stale home ids {selected_homes} to {home_ids}"
+        )
+
+    return home_ids
+
+
+async def _ensure_msmart_home_api_route(cloud) -> None:
+    """Re-resolve MSmartHome regional API URL after restoring a cached session."""
+    re_route = getattr(cloud, "_re_route", None)
+    if re_route is not None:
+        await re_route()
+
+
+async def load_device_config(
+    hass: HomeAssistant,
+    device_type,
+    sn8,
+    subtype=None,
+    category=None,
+    device_id=None,
+):
+    """Load builtin mapping, apply optional per-device overlay, then cloud stats.
+
+    External overlays live under ``.storage/midea_auto_cloud/mappings/``
+    (see ``mapping_overlay``); they are keyed by appliance ``device_id`` and
+    survive HACS upgrades of this integration package.
+    """
     json_data = {}
 
     device_path = f".device_mapping.{'T0x%02X' % device_type}"
@@ -177,9 +292,12 @@ async def load_device_config(hass: HomeAssistant, device_type, sn8, subtype=None
             f"sn8: {sn8}, subtype: {subtype}, category: {category}. "
         )
 
-    # save_data = {sn8: json_data}
-    # offload save_json as well
-    # await hass.async_add_executor_job(save_json, config_file, save_data)
+    from .mapping_overlay import apply_device_overlay
+
+    json_data = await hass.async_add_executor_job(
+        apply_device_overlay, hass, json_data, device_id
+    )
+
     try:
         from .device_mapping._cloud_stats import merge_cloud_stats_mapping
     except ImportError:
@@ -216,11 +334,13 @@ async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry):
         bucket = accounts.get(config_entry.entry_id)
         if bucket:
             for coord in bucket.get("coordinator_map", {}).values():
+                # Each coordinator applies this entry's options to its own device.
                 coord._sync_debug_save()
-            if device._debug_save_messages:
-                device._debug_save_dir = os.path.join(hass.config.path(), "midea_debug", str(device_id))
-            else:
-                device._debug_save_dir = None
+
+
+def _write_lua_support_file(path: str, content: str) -> None:
+    with open(path, "wt", encoding="utf-8") as fp:
+        fp.write(content)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType):
@@ -236,32 +356,28 @@ async def async_setup(hass: HomeAssistant, config: ConfigType):
         from .const import CJSON_LUA
         cjson_lua = base64.b64decode(CJSON_LUA.encode("utf-8")).decode("utf-8")
         try:
-            with open(cjson, "wt", encoding="utf-8") as fp:
-                fp.write(cjson_lua)
+            await hass.async_add_executor_job(_write_lua_support_file, cjson, cjson_lua)
         except PermissionError as e:
             MideaLogger.error(f"Failed to create cjson.lua at {cjson}: {e}")
             # 如果无法创建文件，尝试使用临时目录
             import tempfile
             temp_dir = tempfile.gettempdir()
             cjson = os.path.join(temp_dir, "cjson.lua")
-            with open(cjson, "wt", encoding="utf-8") as fp:
-                fp.write(cjson_lua)
+            await hass.async_add_executor_job(_write_lua_support_file, cjson, cjson_lua)
             MideaLogger.warning(f"Using temporary file for cjson.lua: {cjson}")
 
     if not os.path.exists(bit):
         from .const import BIT_LUA
         bit_lua = base64.b64decode(BIT_LUA.encode("utf-8")).decode("utf-8")
         try:
-            with open(bit, "wt", encoding="utf-8") as fp:
-                fp.write(bit_lua)
+            await hass.async_add_executor_job(_write_lua_support_file, bit, bit_lua)
         except PermissionError as e:
             MideaLogger.error(f"Failed to create bit.lua at {bit}: {e}")
             # 如果无法创建文件，尝试使用临时目录
             import tempfile
             temp_dir = tempfile.gettempdir()
             bit = os.path.join(temp_dir, "bit.lua")
-            with open(bit, "wt", encoding="utf-8") as fp:
-                fp.write(bit_lua)
+            await hass.async_add_executor_job(_write_lua_support_file, bit, bit_lua)
             MideaLogger.warning(f"Using temporary file for bit.lua: {bit}")
 
     return True
@@ -309,8 +425,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):
                         lambda c, _h=hass, _a=account, _p=password, _s=server: session_store.async_persist_cloud_session(_h, c, _a, _p, _s)
                     )
                     if await session_store.async_restore_cloud_session(hass, cloud, account, password, server):
-                        # 启动恢复成功，直接复用登录态
-                        pass
+                        await _ensure_msmart_home_api_route(cloud)
                     elif not await cloud.login():
                         MideaLogger.error("Midea cloud login failed")
                         return False
@@ -325,7 +440,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):
                     lambda c, _h=hass, _a=account, _p=password, _s=server: session_store.async_persist_cloud_session(_h, c, _a, _p, _s)
                 )
                 if await session_store.async_restore_cloud_session(hass, cloud, account, password, server):
-                    pass
+                    await _ensure_msmart_home_api_route(cloud)
                 elif not await cloud.login():
                     MideaLogger.error("Midea cloud login failed")
                     return False
@@ -387,18 +502,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):
                 selected_homes = config_entry.data.get(CONF_SELECTED_HOMES, [])
                 MideaLogger.debug(
                     f"Selected homes from config: {selected_homes}, Available homes keys: {list(homes.keys())}")
-                if not selected_homes:
-                    # 如果没有选择，默认使用所有家庭
-                    home_ids = list(homes.keys())
-                else:
-                    # 只处理用户选择的家庭，确保类型匹配
-                    home_ids = []
-                    for selected_home in selected_homes:
-                        for key in [selected_home, str(selected_home),
-                                    int(selected_home) if str(selected_home).isdigit() else None]:
-                            if key is not None and key in homes and key not in home_ids:
-                                home_ids.append(key)
-                                break
+                home_ids = _resolve_home_ids(hass, config_entry, selected_homes, homes)
                 MideaLogger.debug(f"Final home_ids to process: {home_ids}")
 
                 # 同步云端家庭名称到本地配置
@@ -471,7 +575,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):
                                 port=None,
                                 token=None,
                                 key=None,
-                                connected=info.get("online"),
+                                connected=info.get("online", True),
                                 protocol=info.get(CONF_PROTOCOL) or 2,
                                 model=info.get(CONF_MODEL),
                                 subtype=info.get(CONF_MODEL_NUMBER),
@@ -482,6 +586,13 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):
                                 lua_file=file,
                                 cloud=cloud,
                             )
+                            # Needed by T0x45 super-gateway panel/switch/query (spid).
+                            if info.get(CONF_SMART_PRODUCT_ID) is not None:
+                                device.attributes["smart_product_id"] = info.get(
+                                    CONF_SMART_PRODUCT_ID
+                                )
+                            # lupa dofile is blocking — load codec off the event loop
+                            await device.async_init_lua_runtime()
                             # 加载并应用设备映射（queries/centralized/calculate），并预置 attributes 键
                             try:
                                 mapping = await load_device_config(
@@ -490,6 +601,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):
                                     info.get(CONF_SN8) or info.get("sn8"),
                                     device.subtype,
                                     device.category,
+                                    device_id=appliance_code,
                                 ) or {}
                             except Exception:
                                 mapping = {}

@@ -40,6 +40,9 @@ default_keys = {
     }
 }
 
+# 重新登录节流：一次登录尝试失败后，至少间隔该秒数才允许下一次尝试，避免登录风暴
+RELOGIN_RETRY_COOLDOWN = 60
+
 class MideaCloud:
     def __init__(
             self,
@@ -64,10 +67,32 @@ class MideaCloud:
         # 发生 token 失效时，避免每次请求都触发重复登录
         self._token_invalid_retry_count = 0
         self._relogin_lock = asyncio.Lock()
+        # token 失效（如 40002 user token not exist）时自动重新登录并重试请求
+        self._auto_relogin_on_token_invalid = True
+        # 最近一次重新登录尝试的时间（monotonic），用于节流
+        self._last_relogin_attempt = float("-inf")
+        # 正在执行 login() 的任务，用于避免登录流程内部的请求递归触发重登（死锁）
+        self._relogin_task: asyncio.Task | None = None
         self._on_login_success = None
+        # 仅 /status/lua/get 可能返回 1014 lua analysis exception
+        self._lua_status_analysis_error = False
+        self._lua_status_analysis_msg: str | None = None
+        # transparent/send 可能返回 1306（设备关机后来不及回异步应答）
+        self._async_reply_missing = False
 
     def _make_general_data(self):
         return {}
+
+    @staticmethod
+    def _redact_for_log(header: dict | None) -> dict:
+        """日志中脱敏用户 token，避免明文落盘。"""
+        if not header:
+            return {}
+        redacted = dict(header)
+        for key in ("accesstoken", "accessToken", "access_token", "Authorization"):
+            if key in redacted and redacted[key]:
+                redacted[key] = "***"
+        return redacted
 
     @property
     def nickname(self):
@@ -76,6 +101,76 @@ class MideaCloud:
         if not hasattr(self, "_nickname"):
             self._nickname = self._account
         return self._nickname
+
+    @property
+    def lua_status_analysis_error(self) -> bool:
+        """最近一次 status/lua/get 是否因 lua 解析异常失败。"""
+        return self._lua_status_analysis_error
+
+    @property
+    def lua_status_analysis_msg(self) -> str | None:
+        return self._lua_status_analysis_msg
+
+    @staticmethod
+    def _is_lua_status_endpoint(endpoint: str) -> bool:
+        return "status/lua/get" in endpoint
+
+    @staticmethod
+    def _is_lua_analysis_response(response: dict) -> bool:
+        try:
+            code = int(response.get("code", -1))
+        except Exception:
+            code = -1
+        if code == 1014:
+            return True
+        msg = str(response.get("msg") or response.get("message") or "").lower()
+        if "lua analysis exception" in msg:
+            return True
+        # Some endpoints return the lua stack trace without code 1014.
+        if code != 0 and ".lua:" in msg:
+            return True
+        return False
+
+    @staticmethod
+    def _is_login_endpoint(endpoint: str) -> bool:
+        """登录流程自身使用的接口：不参与自动重登/计数清零，避免递归与死锁。"""
+        return "/user/login" in endpoint or "/unitcenter/router/" in endpoint
+
+    async def _ensure_logged_in(self) -> bool:
+        """访问令牌缺失时自动重新登录（带节流）。
+
+        会话失效后若当场重登失败（如云端瞬时故障返回非 JSON），旧实现不会再有
+        任何登录重试，集成会永久停留在未登录状态：轮询与控制全部静默失败。
+        这里在每次业务请求前补一次登录机会，保证会话可自愈。
+        """
+        if self._access_token is not None:
+            return True
+        if self._relogin_task is asyncio.current_task():
+            # login() 流程内部的嵌套请求，直接放行，避免对自身锁死锁
+            return False
+        async with self._relogin_lock:
+            if self._access_token is not None:
+                return True
+            now = time.monotonic()
+            if now - self._last_relogin_attempt < RELOGIN_RETRY_COOLDOWN:
+                return False
+            self._last_relogin_attempt = now
+            self._relogin_task = asyncio.current_task()
+            try:
+                MideaLogger.warning("Midea cloud session已丢失，尝试自动重新登录。")
+                if await self.login():
+                    self._token_invalid_retry_count = 0
+                    MideaLogger.warning("Midea cloud 自动重新登录成功。")
+                    return True
+                MideaLogger.warning(
+                    f"Midea cloud 自动重新登录失败，{RELOGIN_RETRY_COOLDOWN}秒后随下次请求重试。"
+                )
+                return False
+            except Exception:
+                traceback.print_exc()
+                return False
+            finally:
+                self._relogin_task = None
 
     @staticmethod
     def _is_token_invalid_response(response: dict) -> bool:
@@ -88,7 +183,9 @@ class MideaCloud:
         msg = str(response.get("msg") or response.get("message") or "")
         msg_lower = msg.lower()
         return (
-            "user token not exist" in msg_lower
+            code in (7400, 40002)
+            or "user token not exist" in msg_lower
+            or "user does not exist" in msg_lower
             or ("token" in msg_lower and "not exist" in msg_lower)
             or "token校验不通过" in msg
         )
@@ -111,6 +208,14 @@ class MideaCloud:
             data.update({
                 "stamp":  datetime.datetime.now().strftime("%Y%m%d%H%M%S")
             })
+        # 会话已丢失（如重登失败后）时先尝试恢复登录，修复“登录失败后永不重试”的死状态
+        if (
+            self._auto_relogin_on_token_invalid
+            and self._access_token is None
+            and not _retried_after_login
+            and not self._is_login_endpoint(endpoint)
+        ):
+            await self._ensure_logged_in()
         random = str(int(time.time()))
         url = self._api_url + endpoint
         dump_data = json.dumps(data)
@@ -126,6 +231,11 @@ class MideaCloud:
                 "accesstoken": self._access_token
             })
         response:dict = {"code": -1}
+        is_lua_status = self._is_lua_status_endpoint(endpoint)
+        if is_lua_status:
+            self._lua_status_analysis_error = False
+            self._lua_status_analysis_msg = None
+        self._async_reply_missing = False
         try:
             r = await self._session.request(
                 method, 
@@ -136,40 +246,77 @@ class MideaCloud:
                 proxy=self._proxy
             )
             raw = await r.read()
-            MideaLogger.debug(f"Midea cloud API url: {url}, header: {header}, data: {data}, response: {raw}")
+            MideaLogger.debug(
+                f"Midea cloud API url: {url}, header: {self._redact_for_log(header)}, "
+                f"data: {data}, response: {raw}"
+            )
             response = json.loads(raw)
         except Exception as e:
             traceback.print_exc()
 
         if int(response["code"]) == 0:
-            # 只在“重试后的业务请求”成功时才清零计数
-            # 否则 login() 过程中也会返回 code==0，从而把计数过早重置导致永远无法累计到上限。
-            if _retried_after_login:
+            # 业务请求成功即可清零计数；登录流程自身的 code==0 不算
+            # （login() 过程中也会返回 code==0，若计入会把计数过早重置）。
+            if _retried_after_login or not self._is_login_endpoint(endpoint):
                 self._token_invalid_retry_count = 0
             if "data" in response:
                 return response["data"]
             else:
                 return {"message": "ok"}
 
+        # 仅 status/lua/get 会出现 lua analysis exception，标记后供调用方跳过重试
+        if is_lua_status and self._is_lua_analysis_response(response):
+            self._lua_status_analysis_error = True
+            self._lua_status_analysis_msg = response.get("msg") or response.get("message")
+            return None
+
+        # 透传控制：设备关机/断线后来不及回异步应答帧，云端返回 1306。
+        # 指令通常已经送达，交由 send_cloud 当作已下发处理（#254）。
+        try:
+            response_code = int(response.get("code", -1))
+        except Exception:
+            response_code = -1
+        if response_code == 1306 and "transparent/send" in endpoint:
+            self._async_reply_missing = True
+            MideaLogger.warning(
+                f"Midea cloud async reply missing (1306); command likely delivered. "
+                f"endpoint={endpoint}, msg={response.get('msg') or response.get('message')}"
+            )
+            return {"async_reply_missing": True}
+
+        # 关闭自动重登时，不做 token 失效专项检测与日志记录，按普通失败返回
         if (
-            not _retried_after_login
+            self._auto_relogin_on_token_invalid
+            and not _retried_after_login
+            and not self._is_login_endpoint(endpoint)
+            and self._relogin_task is not asyncio.current_task()
             and isinstance(response, dict)
             and self._is_token_invalid_response(response)
         ):
             if self._token_invalid_retry_count >= 3:
-                MideaLogger.warning(
-                    "Midea cloud token失效重试次数过多，已跳过后续登录重试。"
-                    f"endpoint={endpoint}, retry_count={self._token_invalid_retry_count}"
-                )
-                return None
+                if time.monotonic() - self._last_relogin_attempt < RELOGIN_RETRY_COOLDOWN:
+                    MideaLogger.warning(
+                        "Midea cloud token失效重试次数过多，冷却期内跳过登录重试。"
+                        f"endpoint={endpoint}, retry_count={self._token_invalid_retry_count}"
+                    )
+                    return None
+                # 冷却期已过：重置计数继续尝试，避免永久放弃登录
+                self._token_invalid_retry_count = 0
             self._token_invalid_retry_count += 1
             MideaLogger.warning(f"Midea cloud token失效，准备重新登录后重试请求。endpoint={endpoint}, retry_count={self._token_invalid_retry_count}, code={response.get('code')}, msg={response.get('msg') or response.get('message')}")
             self._access_token = None
             try:
                 async with self._relogin_lock:
                     if self._access_token is None:
-                        if not await self.login():
+                        if time.monotonic() - self._last_relogin_attempt < RELOGIN_RETRY_COOLDOWN:
                             return None
+                        self._last_relogin_attempt = time.monotonic()
+                        self._relogin_task = asyncio.current_task()
+                        try:
+                            if not await self.login():
+                                return None
+                        finally:
+                            self._relogin_task = None
                 return await self._api_request(
                     endpoint=endpoint,
                     data=data,
@@ -243,7 +390,7 @@ class MideaCloud:
         raise NotImplementedError()
 
     async def list_home(self) -> dict | None:
-        return {1: "My home"}
+        return None
 
     async def list_appliances(self, home_id) -> dict | None:
         raise NotImplementedError()
@@ -278,9 +425,41 @@ class MideaCloud:
         """Get status of central AC devices. Subclasses should implement if supported."""
         raise NotImplementedError()
 
+    async def get_screen_switch_status(
+        self,
+        appliance_code: int,
+        smart_product_id: str | None = None,
+        gateway_id: str | int | None = None,
+    ) -> dict | list | None:
+        """Get T0x45 / screen-switch panel status. Subclasses may implement."""
+        return None
+
     async def send_switch_control(self, device_id: str, nodeid: str, switch_control: dict) -> bool:
         """Send control to switch device. Subclasses should implement if supported."""
         raise NotImplementedError()
+
+    async def send_cloud(self, appliance_id: int, data: bytearray):
+        """经云端透传发送二进制指令。子类必须实现。
+
+        返回设备应答字节；1306 无异步应答时返回 True（指令很可能已送达）。
+        """
+        raise NotImplementedError()
+
+    def _transparent_send_result(self, appliance_code: str, response: dict | None):
+        """解析 transparent/send 结果。1306 无应答时返回 True 表示指令很可能已送达。"""
+        if not response:
+            return None
+        if reply := response.get("reply"):
+            reply_data = self._security.aes_decrypt(bytes.fromhex(reply))
+            MideaLogger.debug(
+                f"[{appliance_code}] Cloud command response: "
+                f"{dec_string_to_bytes(reply_data).hex()}"
+            )
+            return reply_data
+        if response.get("async_reply_missing"):
+            return True
+        MideaLogger.warning(f"[{appliance_code}] Cloud command failed: {response}")
+        return None
 
 class MeijuCloud(MideaCloud):
     APP_ID = "900"
@@ -407,18 +586,11 @@ class MeijuCloud(MideaCloud):
             "isFull": "false"
         }
 
-        if response := await self._api_request(
+        response = await self._api_request(
             endpoint='/v1/appliance/transparent/send',
             data=params
-        ):
-            if response and response.get('reply'):
-                reply_data = self._security.aes_decrypt(bytes.fromhex(response['reply']))
-                MideaLogger.debug(f"[{appliance_code}] Cloud command response: {dec_string_to_bytes(reply_data).hex()}")
-                return reply_data
-            else:
-                MideaLogger.warning(f"[{appliance_code}] Cloud command failed: {response}")
-
-        return None
+        )
+        return self._transparent_send_result(appliance_code, response)
 
     async def _jykt_api_request(
         self,
@@ -426,9 +598,21 @@ class MeijuCloud(MideaCloud):
         data: dict,
         header=None,
         _retried_after_login: bool = False,
+        ok_field: str = "errCode",
     ) -> dict | None:
-        """家用空调 jykt 接口，响应格式为 errCode/result 而非 code/data。"""
+        """jykt/cfhrs family: response is {ok_field, result} rather than code/data.
+
+        jykt endpoints report success in ``errCode``; the dishwasher cfhrs
+        endpoint (WaterDisherConsumptionV2) reports it in ``retCode``.
+        """
         header = header or {}
+        # 会话已丢失时先尝试恢复登录（带节流），与 _api_request 保持一致
+        if (
+            self._auto_relogin_on_token_invalid
+            and self._access_token is None
+            and not _retried_after_login
+        ):
+            await self._ensure_logged_in()
         random = str(int(time.time() * 1000))
         url = self._api_url + endpoint
         dump_data = json.dumps(data)
@@ -462,37 +646,50 @@ class MeijuCloud(MideaCloud):
             traceback.print_exc()
             return None
 
-        if str(response.get("errCode")) == "0":
+        if str(response.get(ok_field)) == "0":
             if _retried_after_login:
                 self._token_invalid_retry_count = 0
             return response.get("result")
 
-        err_code = response.get("errCode")
-        err_msg = response.get("errMsg") or response.get("message")
+        err_code = response.get(ok_field)
+        err_msg = response.get("desc") or response.get("errMsg") or response.get("message")
         if err_code is not None:
             MideaLogger.debug(
                 f"Midea jykt API failed: endpoint={endpoint}, "
-                f"errCode={err_code}, errMsg={err_msg}, data={data}"
+                f"{ok_field}={err_code}, errMsg={err_msg}, data={data}"
             )
 
+        # 关闭自动重登时，不做 token 失效专项检测与日志记录
         if (
-            not _retried_after_login
+            self._auto_relogin_on_token_invalid
+            and not _retried_after_login
+            and self._relogin_task is not asyncio.current_task()
             and isinstance(response, dict)
             and self._is_token_invalid_response(response)
         ):
             if self._token_invalid_retry_count >= 3:
-                MideaLogger.warning(
-                    "Midea cloud token失效重试次数过多，已跳过后续登录重试。"
-                    f"endpoint={endpoint}, retry_count={self._token_invalid_retry_count}"
-                )
-                return None
+                if time.monotonic() - self._last_relogin_attempt < RELOGIN_RETRY_COOLDOWN:
+                    MideaLogger.warning(
+                        "Midea cloud token失效重试次数过多，冷却期内跳过登录重试。"
+                        f"endpoint={endpoint}, retry_count={self._token_invalid_retry_count}"
+                    )
+                    return None
+                # 冷却期已过：重置计数继续尝试，避免永久放弃登录
+                self._token_invalid_retry_count = 0
             self._token_invalid_retry_count += 1
             self._access_token = None
             try:
                 async with self._relogin_lock:
                     if self._access_token is None:
-                        if not await self.login():
+                        if time.monotonic() - self._last_relogin_attempt < RELOGIN_RETRY_COOLDOWN:
                             return None
+                        self._last_relogin_attempt = time.monotonic()
+                        self._relogin_task = asyncio.current_task()
+                        try:
+                            if not await self.login():
+                                return None
+                        finally:
+                            self._relogin_task = None
                 return await self._jykt_api_request(
                     endpoint=endpoint,
                     data=data,
@@ -578,7 +775,76 @@ class MeijuCloud(MideaCloud):
             f"&expendType={expend_type}"
             f"&deviceType={device_type_hex}"
         )
-        return await self._jykt_api_request(endpoint, {})
+        return await self._wash_get_request(endpoint)
+
+    async def _wash_get_request(self, endpoint: str) -> dict | None:
+        """WashSessions/getWaterPower 只接受 GET。
+
+        走 POST（_jykt_api_request）时云端返回
+        {"code":40405,"msg":"调用业务系统异常(请求方法不允许(POST,GET))"}，
+        导致洗衣机水电统计实体一直是 unknown。GET 时签名对空 body 计算。
+        """
+        if self._access_token is None:
+            await self._ensure_logged_in()
+        random = str(int(time.time() * 1000))
+        header = {
+            "content-type": "application/json",
+            "secretVersion": "1",
+            "sign": self._security.sign("", random),
+            "random": random,
+        }
+        if self._access_token is not None:
+            header["accesstoken"] = self._access_token
+        try:
+            r = await self._session.request(
+                "GET", self._api_url + endpoint, headers=header,
+                timeout=30, proxy=self._proxy,
+            )
+            raw = await r.read()
+            MideaLogger.debug(f"Midea wash GET url: {self._api_url + endpoint}, response: {raw[:2000]}")
+            response = json.loads(raw)
+        except Exception as e:
+            MideaLogger.debug(f"Midea wash GET failed: {e}")
+            return None
+        if str(response.get("code")) == "0":
+            return response.get("data")
+        if str(response.get("errCode")) == "0":
+            return response.get("result")
+        return None
+
+    async def query_dish_water_power(
+        self,
+        appliance_id: int,
+        query_type: str = "month",
+    ) -> dict | None:
+        """Query dishwasher cloud water/power statistics.
+
+        Uses the app endpoint ``WaterDisherConsumptionV2`` on /cfhrs/e1/v1/api
+        (POST, response carries ``retCode``/``result``). It backs the
+        week/month/year tabs of the app's water & power statistics screens.
+
+        query_type:
+            "week"  -> 7 daily buckets, xTime 1..7 = Monday..Sunday
+            "month" -> daily buckets, xTime 1..31 = day of month
+            "year"  -> 12 monthly buckets, xTime 1..12 = month
+
+        Returns ``{queryType, savedWater, savedElectricity,
+        data: [{xTime, yWater, yElectricity, washTimes, overNight}, ...]}``
+        where yWater is litres and yElectricity is kWh (already display units).
+
+        Note: do not pass userId/authUserId — the cloud then answers
+        "no permission for this appliance"; applianceId + queryType suffice.
+        """
+        data = {
+            "msg": "WaterDisherConsumptionV2",
+            "params": {
+                "applianceId": str(appliance_id),
+                "queryType": query_type,
+            },
+        }
+        return await self._jykt_api_request(
+            "/cfhrs/e1/v1/api", data, ok_field="retCode"
+        )
 
     async def get_device_status(self, appliance_code: int, query: dict) -> dict | None:
         data = {
@@ -650,6 +916,34 @@ class MeijuCloud(MideaCloud):
                 return reply_data
             else:
                 MideaLogger.warning(f"[{appliance_code}] Gateway command failed: {response}")
+
+    async def get_screen_switch_status(
+        self,
+        appliance_code: int,
+        smart_product_id: str | None = None,
+        gateway_id: str | int | None = None,
+    ) -> dict | list | None:
+        """Query COLMO/Meiju screen-switch (T0x45) panel button config/status.
+
+        Official plugin uses GET /v1/super-gateway/panel/switch/query with
+        appId, homeGroupId, applianceCode, gatewayId, spid. Lua for this type
+        is a stub, so status/lua/get must not be used (issue #271).
+        """
+        data = {
+            "appId": self.APP_ID,
+            "homeGroupId": self._homegroup_id,
+            "applianceCode": str(appliance_code),
+            "gatewayId": str(gateway_id if gateway_id is not None else appliance_code),
+        }
+        if smart_product_id not in (None, "", "0"):
+            data["spid"] = str(smart_product_id)
+        # Official plugin uses GET; the Meiju mas proxy accepts the same JSON
+        # body via POST (our client always sends a JSON body).
+        response = await self._api_request(
+            endpoint="/v1/super-gateway/panel/switch/query",
+            data=data,
+        )
+        return response
 
     async def get_central_ac_status(self, appliance_codes: list) -> dict | None:
         """Get status of central AC devices using the aggregator API."""
@@ -878,6 +1172,7 @@ class MSmartHomeCloud(MideaCloud):
             f"{self._app_key}:{clouds['MSmartHome']['iot_key']}".encode("ascii")
         ).decode("ascii")
         self._uid = ""
+        self._homegroup_id = None
 
     def _make_general_data(self):
         return {
@@ -897,12 +1192,15 @@ class MSmartHomeCloud(MideaCloud):
         payload = super().export_session_payload()
         payload.update({
             "uid": self._uid,
+            "api_url": self._api_url,
         })
         return payload
 
     def import_session_payload(self, payload: dict):
         super().import_session_payload(payload)
         self._uid = payload.get("uid") or ""
+        if api_url := payload.get("api_url"):
+            self._api_url = api_url
 
     async def _api_request(self,
         endpoint: str,
@@ -921,7 +1219,17 @@ class MSmartHomeCloud(MideaCloud):
             header.update({
                 "uid": self._uid
             })
-        return await super()._api_request(endpoint, data, header, print_log=True)
+        # 必须透传 method 与 _retried_after_login：
+        # 丢失 _retried_after_login 会让基类的“重试成功后清零计数”永远不生效，
+        # token 失效计数只增不减，累计 3 次后自动重登被永久跳过。
+        return await super()._api_request(
+            endpoint,
+            data,
+            header,
+            method=method,
+            _retried_after_login=_retried_after_login,
+            print_log=True,
+        )
 
     async def _re_route(self):
         data = self._make_general_data()
@@ -975,14 +1283,42 @@ class MSmartHomeCloud(MideaCloud):
                 return True
         return False
 
-    async def list_appliances(self, home_id=None) -> dict | None:
+    async def list_home(self):
         data = self._make_general_data()
+        if response := await self._api_request(
+            endpoint="/v1/homegroup/list/get",
+            data=data,
+        ):
+            homes = {}
+            for home in response.get("homeList") or []:
+                homes[int(home["homegroupId"])] = home.get("homeName") or home["homeName"]
+            return homes if homes else None
+
+    async def list_appliances(self, home_id=None) -> dict | None:
+        """List the appliances of one MSmartHome home (homegroup).
+
+        Without ``homegroupId``, /v1/appliance/user/list/get only returns the
+        appliances of the account's default home, so devices in any other
+        home never show up. Pass the requested home and also filter on the
+        returned ``homegroupId`` so a home never picks up another home's
+        appliances.
+        """
+        data = self._make_general_data()
+        if home_id is not None:
+            data["homegroupId"] = str(home_id)
         if response := await self._api_request(
             endpoint="/v1/appliance/user/list/get",
             data=data
         ):
             appliances = {}
-            for appliance in response["list"]:
+            for appliance in response.get("list") or []:
+                appliance_home = appliance.get("homegroupId")
+                if (
+                    home_id is not None
+                    and appliance_home is not None
+                    and str(appliance_home) != str(home_id)
+                ):
+                    continue
                 device_info = {
                     "name": appliance.get("name"),
                     "type": int(appliance.get("type"), 16),
@@ -1066,19 +1402,12 @@ class MSmartHomeCloud(MideaCloud):
             "isFull": "false"
         }
 
-        if response := await self._api_request(
+        response = await self._api_request(
             endpoint='/v1/appliance/transparent/send',
             data=params,
             print_log=True,
-        ):
-            if response and response.get('reply'):
-                MideaLogger.debug(f"[{appliance_code}] Cloud command response: {response}")
-                reply_data = self._security.aes_decrypt(bytes.fromhex(response['reply']))
-                return reply_data
-            else:
-                MideaLogger.warning(f"[{appliance_code}] Cloud command failed: {response}")
-
-        return None
+        )
+        return self._transparent_send_result(appliance_code, response)
 
     async def get_user_info(self):
         """获取用户信息"""

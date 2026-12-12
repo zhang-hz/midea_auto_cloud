@@ -1,8 +1,19 @@
+from copy import deepcopy
+
 from homeassistant.const import Platform, UnitOfTemperature, UnitOfPower, PRECISION_HALVES, PRECISION_WHOLE, \
-    CONCENTRATION_PARTS_PER_MILLION, CONCENTRATION_MICROGRAMS_PER_CUBIC_METER, PERCENTAGE
+    PERCENTAGE
+from ..const import CONCENTRATION_PARTS_PER_MILLION, CONCENTRATION_MICROGRAMS_PER_CUBIC_METER
 from homeassistant.components.sensor import SensorStateClass, SensorDeviceClass
 # from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.switch import SwitchDeviceClass
+
+# screen_display: Lua T_0000_AC_10006481 treats any non-nil value as LED toggle;
+# state is reported on screen_display_now (on/off).
+_SCREEN_DISPLAY_SWITCH = {
+    "device_class": SwitchDeviceClass.SWITCH,
+    "translation_key": "display_on_off",
+    "state_attribute": "screen_display_now",
+}
 
 DEVICE_MAPPING = {
     "default": {
@@ -118,14 +129,11 @@ DEVICE_MAPPING = {
                 "aux_heat": {
                     "device_class": SwitchDeviceClass.SWITCH,
                 },
-            },
-            Platform.SELECT: {
                 "follow_body_sense": {
-                    "options": {
-                        "on": {"follow_body_sense": "on", "follow_body_sense_enable": 1},
-                        "off": {"follow_body_sense": "off", "follow_body_sense_enable": 1},
-                    }
-                }
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "command": {"follow_body_sense_enable": 1},
+                    "rationale": ["off", "on"],
+                },
             },
             Platform.SENSOR: {
                 "mode": {
@@ -150,6 +158,213 @@ DEVICE_MAPPING = {
             }
         }
     },
+    # Midea portable split family (subtype/modelNumber 524, smartProductId 10006481 -
+    # the latter names the protocol lua T_0000_AC_10006481_*.lua). The sn8 on these units
+    # is the shared placeholder "00000Q1F" (the same code appears on unrelated device
+    # types, e.g. a dehumidifier in midea_ac_lan#664), so subtype is the only reliable
+    # key. Differences from "default", all verified on hardware 2026-07-16:
+    #   - min_temp 16: the unit accepts and holds 16 (set from the Midea app, mirrored
+    #     back, and cloud-controlled at 16 all day). The device protocol lua
+    #     (T_0000_AC_10006481_*.lua) validates 13..16 as an extended range with its own
+    #     encoding next to the normal 17..30 - the static 17 was the integration
+    #     clamping, not the hardware. 16 is the deepest the vendor app itself offers.
+    #   - whole-degree steps: the unit rounds half-degree targets.
+    #   - single vertical louvre: no left/right swing motor (wind_swing_lr does nothing).
+    #   - no fresh-air module, no body-presence sensor, no straight-wind vane, and the
+    #     humidity register reads a constant 0 -> those entities/queries are dropped.
+    ("subtype", 524): {
+        "rationale": ["off", "on"],
+        "queries": [{}, {"query_type": "run_status"},
+                    {"query_type": "indoor_temperature"}, {"query_type": "group_data_four"}],
+        "centralized": [],
+        "calculate": {
+            "get": [
+                {
+                    "lvalue": "[real_time_power_value]",
+                    "rvalue": "float([real_time_power]) / 10"
+                },
+            ],
+        },
+        "entities": {
+            Platform.CLIMATE: {
+                "thermostat": {
+                    "power": "power",
+                    "hvac_modes": {
+                        "off": {"power": "off"},
+                        "heat": {"power": "on", "mode": "heat"},
+                        "cool": {"power": "on", "mode": "cool"},
+                        "auto": {"power": "on", "mode": "auto"},
+                        "dry": {"power": "on", "mode": "dry"},
+                        "fan_only": {"power": "on", "mode": "fan"}
+                    },
+                    "preset_modes": {
+                        "none": {
+                            "eco": "off",
+                            "comfort_power_save": "off",
+                            "cool_power_saving": 0,
+                            "strong_wind": "off"
+                        },
+                        "eco": {"eco": "on", "cool_power_saving": 1},
+                        "comfort": {"comfort_power_save": "on"},
+                        "boost": {"strong_wind": "on"}
+                    },
+                    "swing_modes": {
+                        "off": {"wind_swing_lr": "off", "wind_swing_ud": "off"},
+                        "vertical": {"wind_swing_lr": "off", "wind_swing_ud": "on"},
+                    },
+                    "fan_modes": {
+                        "silent": {"wind_speed": 20},
+                        "low": {"wind_speed": 40},
+                        "medium": {"wind_speed": 60},
+                        "high": {"wind_speed": 80},
+                        "full": {"wind_speed": 100},
+                        "auto": {"wind_speed": 102}
+                    },
+                    "target_temperature": ["temperature", "small_temperature"],
+                    "current_temperature": "indoor_temperature",
+                    "pre_mode": "mode",
+                    "aux_heat": "ptc",
+                    "min_temp": 16,
+                    "max_temp": 30,
+                    "temperature_unit": UnitOfTemperature.CELSIUS,
+                    "precision": PRECISION_WHOLE,
+                }
+            },
+            Platform.SWITCH: {
+                "dry": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                },
+                "aux_heat": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                },
+                "screen_display": _SCREEN_DISPLAY_SWITCH,
+            },
+            Platform.SENSOR: {
+                "mode": {
+                    "device_class": SensorDeviceClass.ENUM,
+                },
+                "indoor_temperature": {
+                    "device_class": SensorDeviceClass.TEMPERATURE,
+                    "unit_of_measurement": UnitOfTemperature.CELSIUS,
+                    "state_class": SensorStateClass.MEASUREMENT
+                },
+                "real_time_power_value": {
+                    "device_class": SensorDeviceClass.POWER,
+                    "unit_of_measurement": UnitOfPower.WATT,
+                    "state_class": SensorStateClass.MEASUREMENT,
+                    "translation_key": "real_time_power",
+                }
+            }
+        }
+    },
+    # Issue #211：22012895 调温需带 power/mode，避免实体误显示 off
+    "22012895": {
+        "rationale": ["off", "on"],
+        "queries": [{}],
+        "centralized": [
+            "power",
+            "mode",
+            "temperature",
+            "small_temperature",
+            "wind_speed",
+            "eco",
+            "comfort_power_save",
+            "strong_wind",
+            "wind_swing_lr",
+            "wind_swing_ud",
+            "ptc",
+            "dry",
+        ],
+        "calculate": {
+            "get": [
+                {
+                    "lvalue": "[real_time_power_value]",
+                    "rvalue": "float([real_time_power]) / 10"
+                },
+            ],
+        },
+        "entities": {
+            Platform.CLIMATE: {
+                "thermostat": {
+                    "power": "power",
+                    "hvac_modes": {
+                        "off": {"power": "off"},
+                        "heat": {"power": "on", "mode": "heat"},
+                        "cool": {"power": "on", "mode": "cool"},
+                        "auto": {"power": "on", "mode": "auto"},
+                        "dry": {"power": "on", "mode": "dry"},
+                        "fan_only": {"power": "on", "mode": "fan"},
+                    },
+                    "preset_modes": {
+                        "none": {
+                            "eco": "off",
+                            "comfort_power_save": "off",
+                            "cool_power_saving": 0,
+                            "strong_wind": "off",
+                        },
+                        "eco": {"eco": "on", "cool_power_saving": 1},
+                        "comfort": {"comfort_power_save": "on"},
+                        "boost": {"strong_wind": "on"},
+                    },
+                    "swing_modes": {
+                        "off": {"wind_swing_lr": "off", "wind_swing_ud": "off"},
+                        "both": {"wind_swing_lr": "on", "wind_swing_ud": "on"},
+                        "horizontal": {"wind_swing_lr": "on", "wind_swing_ud": "off"},
+                        "vertical": {"wind_swing_lr": "off", "wind_swing_ud": "on"},
+                    },
+                    "fan_modes": {
+                        "silent": {"wind_speed": 20},
+                        "low": {"wind_speed": 40},
+                        "medium": {"wind_speed": 60},
+                        "high": {"wind_speed": 80},
+                        "full": {"wind_speed": 100},
+                        "auto": {"wind_speed": 102},
+                    },
+                    "target_temperature": ["temperature", "small_temperature"],
+                    "current_temperature": "indoor_temperature",
+                    "pre_mode": "mode",
+                    "aux_heat": "ptc",
+                    "min_temp": 17,
+                    "max_temp": 30,
+                    "temperature_unit": UnitOfTemperature.CELSIUS,
+                    "precision": PRECISION_HALVES,
+                }
+            },
+            Platform.SWITCH: {
+                "dry": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                },
+                "prevent_straight_wind": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "rationale": [0, 1],
+                },
+                "aux_heat": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                },
+            },
+            Platform.SENSOR: {
+                "mode": {
+                    "device_class": SensorDeviceClass.ENUM,
+                },
+                "indoor_temperature": {
+                    "device_class": SensorDeviceClass.TEMPERATURE,
+                    "unit_of_measurement": UnitOfTemperature.CELSIUS,
+                    "state_class": SensorStateClass.MEASUREMENT,
+                },
+                "indoor_humidity": {
+                    "device_class": SensorDeviceClass.HUMIDITY,
+                    "unit_of_measurement": "%",
+                    "state_class": SensorStateClass.MEASUREMENT,
+                },
+                "real_time_power_value": {
+                    "device_class": SensorDeviceClass.POWER,
+                    "unit_of_measurement": UnitOfPower.WATT,
+                    "state_class": SensorStateClass.MEASUREMENT,
+                    "translation_key": "real_time_power",
+                },
+            },
+        },
+    },
     "default_wall_air_conditioner": {
         "rationale": ["off", "on"],
         "queries": [
@@ -164,10 +379,6 @@ DEVICE_MAPPING = {
         "centralized": ["buzzer"],
         "calculate": {
             "get": [
-                {
-                    "lvalue": "[screen_display]",
-                    "rvalue": "[screen_display_now]"
-                },
                 {
                     "lvalue": "[real_time_power_value]",
                     "rvalue": "float([real_time_power]) / 10"
@@ -223,12 +434,6 @@ DEVICE_MAPPING = {
                 }
             },
             Platform.SELECT: {
-                "follow_body_sense": {
-                    "options": {
-                        "on": {"follow_body_sense": "on", "follow_body_sense_enable": 1},
-                        "off": {"follow_body_sense": "off", "follow_body_sense_enable": 1},
-                    }
-                },
                 "wind_swing_ud_angle": {
                     "options": {
                         "off": {"wind_swing_ud_angle": 0},
@@ -269,7 +474,13 @@ DEVICE_MAPPING = {
                 },
                 "screen_display": {
                     "device_class": SwitchDeviceClass.SWITCH,
-                    "translation_key": "display_on_off"
+                    "translation_key": "display_on_off",
+                    # Read state from screen_display_now when reported (string
+                    # or numeric, device dependent). Write numeric 0/100 unless
+                    # the device decodes screen_display as an on/off string, in
+                    # which case the wire format is mirrored.
+                    "state_attribute": "screen_display_now",
+                    "rationale": [0, 100],
                 },
                 "prevent_straight_wind": {
                     "device_class": SwitchDeviceClass.SWITCH,
@@ -284,6 +495,11 @@ DEVICE_MAPPING = {
                 "ptc": {
                     "device_class": SwitchDeviceClass.SWITCH,
                     "translation_key": "aux_heat",
+                },
+                "follow_body_sense": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "command": {"follow_body_sense_enable": 1},
+                    "rationale": ["off", "on"],
                 }
             },
             Platform.SENSOR: {
@@ -326,12 +542,7 @@ DEVICE_MAPPING = {
         ],
         "centralized": ["buzzer"],
         "calculate":{
-            "get": [
-                {
-                    "lvalue": "[screen_display]",
-                    "rvalue": "[screen_display_now]"
-                },
-            ],
+            "get": [],
             "set": []
         },
         "entities": {
@@ -407,7 +618,13 @@ DEVICE_MAPPING = {
                 },
                 "screen_display": {
                     "device_class": SwitchDeviceClass.SWITCH,
-                    "translation_key": "display_on_off"
+                    "translation_key": "display_on_off",
+                    # Read state from screen_display_now when reported (string
+                    # or numeric, device dependent). Write numeric 0/100 unless
+                    # the device decodes screen_display as an on/off string, in
+                    # which case the wire format is mirrored.
+                    "state_attribute": "screen_display_now",
+                    "rationale": [0, 100],
                 },
                 "prevent_straight_wind": {
                     "device_class": SwitchDeviceClass.SWITCH,
@@ -512,14 +729,11 @@ DEVICE_MAPPING = {
                 "ptc": {
                     "device_class": SwitchDeviceClass.SWITCH,
                     "translation_key": "aux_heat",
-                }
-            },
-            Platform.SELECT: {
+                },
                 "follow_body_sense": {
-                    "options": {
-                        "on": {"follow_body_sense": "on", "follow_body_sense_enable": 1},
-                        "off": {"follow_body_sense": "off", "follow_body_sense_enable": 1},
-                    }
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "command": {"follow_body_sense_enable": 1},
+                    "rationale": ["off", "on"],
                 }
             },
             Platform.SENSOR: {
@@ -599,14 +813,11 @@ DEVICE_MAPPING = {
                 "dry": {
                     "device_class": SwitchDeviceClass.SWITCH,
                     "translation_key": "ac_dry"
-                }
-            },
-            Platform.SELECT: {
+                },
                 "follow_body_sense": {
-                    "options": {
-                        "on": {"follow_body_sense": "on", "follow_body_sense_enable": 1},
-                        "off": {"follow_body_sense": "off", "follow_body_sense_enable": 1},
-                    }
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "command": {"follow_body_sense_enable": 1},
+                    "rationale": ["off", "on"],
                 }
             },
             Platform.SENSOR: {
@@ -1301,6 +1512,44 @@ DEVICE_MAPPING = {
             },
         }
     },
+    # T_0000_AC_26093137: wall AC with fresh-air module (fresh_air 0-3)
+    "26093137": {
+        "rationale": ["off", "on"],
+        "queries": [
+            {},
+            {"query_type": "fresh_air"},
+            {"query_type": "degerming"},
+        ],
+        "centralized": ["fresh_air", "fresh_air_mode", "fresh_air_fan_speed", "fresh_air_temp"],
+        "entities": {
+            Platform.FAN: {
+                "fan": {
+                    "translation_key": "fresh_air_fan",
+                    "power": "fresh_air",
+                    "rationale": [0, 3],
+                    "speeds": list(
+                        {"fresh_air": 3, "fresh_air_fan_speed": value + 1}
+                        for value in range(0, 100)
+                    ),
+                    # This Lua has no wind_strength; modes are distinguished by fresh_air_mode only.
+                    "preset_modes": {
+                        "heat_exchange": {"fresh_air_mode": 1},
+                        "rough_in": {"fresh_air_mode": 2},
+                        "smooth_in": {"fresh_air_mode": 3},
+                        "rough_out": {"fresh_air_mode": 4},
+                        "smooth_out": {"fresh_air_mode": 5},
+                    },
+                }
+            },
+            Platform.SWITCH: {
+                "degerming": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "rationale": ["off", "on"],
+                    "translation_key": "disinfect",
+                },
+            },
+        },
+    },
     "26093139": {
         "rationale": [0, 3],
         "queries": [{}, {"query_type": "run_status"}],
@@ -1588,10 +1837,10 @@ DEVICE_MAPPING = {
                         "nature": {"natural_wind": "on"}
                     },
                     "swing_modes": {
-                        "off": {"wind_swing_lr": "off", "wind_swing_lr_right": "off", "wind_swing_lr_left": "off", "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off", "left_lr_wind_angle": 50, "left_ud_wind_angle": 50, "wind_swing_lr_angle": 50, "wind_swing_ud_angle": 50},
-                        "both": {"wind_swing_lr": "on", "wind_swing_lr_right": "on", "wind_swing_lr_left": "on", "wind_swing_ud": "on", "wind_swing_ud_left": "on", "wind_swing_ud_right": "on", "left_lr_wind_angle": 0, "left_ud_wind_angle": 0, "wind_swing_lr_angle": 0, "wind_swing_ud_angle": 0},
-                        "horizontal": {"wind_swing_lr": "on", "wind_swing_lr_right": "on", "wind_swing_lr_left": "on", "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off", "left_lr_wind_angle": 0, "left_ud_wind_angle": 50, "wind_swing_lr_angle": 0, "wind_swing_ud_angle": 50},
-                        "vertical": {"wind_swing_lr": "off", "wind_swing_lr_right": "off", "wind_swing_lr_left": "off", "wind_swing_ud": "on", "wind_swing_ud_left": "on", "wind_swing_ud_right": "on", "left_lr_wind_angle": 50, "left_ud_wind_angle": 0, "wind_swing_lr_angle": 50, "wind_swing_ud_angle": 0},
+                        "off": {"wind_swing_ud_angle": 0, "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off", "wind_swing_lr_angle": 0, "wind_swing_lr": "off", "wind_swing_lr_left": "off", "wind_swing_lr_right": "off", "wind_swing_lr_under": "off"},
+                        "both": {"wind_swing_ud_angle": 0, "wind_swing_ud": "on", "wind_swing_ud_left": "on", "wind_swing_ud_right": "on", "wind_swing_lr_angle": 0, "wind_swing_lr": "on", "wind_swing_lr_left": "on", "wind_swing_lr_right": "on", "wind_swing_lr_under": "on"},
+                        "horizontal": {"wind_swing_ud_angle": 0, "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off", "wind_swing_lr_angle": 0, "wind_swing_lr": "on", "wind_swing_lr_left": "on", "wind_swing_lr_right": "on", "wind_swing_lr_under": "on"},
+                        "vertical": {"wind_swing_ud_angle": 0, "wind_swing_ud": "on", "wind_swing_ud_left": "on", "wind_swing_ud_right": "on", "wind_swing_lr_angle": 0, "wind_swing_lr": "off", "wind_swing_lr_left": "off", "wind_swing_lr_right": "off", "wind_swing_lr_under": "off"},
                     },
                     "fan_modes": {
                         "silent": {"wind_speed": 20},
@@ -1646,22 +1895,24 @@ DEVICE_MAPPING = {
                 },
                 "wind_swing_ud_angle": {
                     "options": {
-                        "off": {"wind_swing_ud_angle": 0, "left_ud_wind_angle": 0},
-                        "top": {"wind_swing_ud_angle": 1, "left_ud_wind_angle": 1},
-                        "upper": {"wind_swing_ud_angle": 25, "left_ud_wind_angle": 25},
-                        "middle": {"wind_swing_ud_angle": 50, "left_ud_wind_angle": 50},
-                        "lower": {"wind_swing_ud_angle": 75, "left_ud_wind_angle": 75},
-                        "bottom": {"wind_swing_ud_angle": 100, "left_ud_wind_angle": 100}
+                        "off": {"wind_swing_ud_angle": 0, "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off"},
+                        "on": {"wind_swing_ud_angle": 0, "wind_swing_ud": "on", "wind_swing_ud_left": "on", "wind_swing_ud_right": "on"},
+                        "top": {"wind_swing_ud_angle": 1, "left_ud_wind_angle": 1, "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off"},
+                        "upper": {"wind_swing_ud_angle": 25, "left_ud_wind_angle": 25, "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off"},
+                        "middle": {"wind_swing_ud_angle": 50, "left_ud_wind_angle": 50, "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off"},
+                        "lower": {"wind_swing_ud_angle": 75, "left_ud_wind_angle": 75, "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off"},
+                        "bottom": {"wind_swing_ud_angle": 100, "left_ud_wind_angle": 100, "wind_swing_ud": "off", "wind_swing_ud_left": "off", "wind_swing_ud_right": "off"}
                     }
                 },
                 "wind_swing_lr_angle": {
                     "options": {
-                        "off": {"wind_swing_lr_angle": 0, "left_lr_wind_angle": 0},
-                        "leftmost": {"wind_swing_lr_angle": 1, "left_lr_wind_angle": 1},
-                        "left": {"wind_swing_lr_angle": 25, "left_lr_wind_angle": 25},
-                        "middle": {"wind_swing_lr_angle": 50, "left_lr_wind_angle": 50},
-                        "right": {"wind_swing_lr_angle": 75, "left_lr_wind_angle": 75},
-                        "rightmost": {"wind_swing_lr_angle": 100, "left_lr_wind_angle": 100}
+                        "off": {"wind_swing_lr_angle": 0, "wind_swing_lr": "off", "wind_swing_lr_left": "off", "wind_swing_lr_right": "off", "wind_swing_lr_under": "off"},
+                        "on": {"wind_swing_lr_angle": 0, "wind_swing_lr": "on", "wind_swing_lr_left": "on", "wind_swing_lr_right": "on", "wind_swing_lr_under": "on"},
+                        "leftmost": {"wind_swing_lr_angle": 1, "left_lr_wind_angle": 1, "wind_swing_lr": "off"},
+                        "left": {"wind_swing_lr_angle": 25, "left_lr_wind_angle": 25, "wind_swing_lr": "off"},
+                        "middle": {"wind_swing_lr_angle": 50, "left_lr_wind_angle": 50, "wind_swing_lr": "off"},
+                        "right": {"wind_swing_lr_angle": 75, "left_lr_wind_angle": 75, "wind_swing_lr": "off"},
+                        "rightmost": {"wind_swing_lr_angle": 100, "left_lr_wind_angle": 100, "wind_swing_lr": "off"}
                     }
                 },
             },
@@ -1675,9 +1926,17 @@ DEVICE_MAPPING = {
         }
     },
     # Colmo Turing Central AC indoor units, different cooling capacity models share the same config.
-    ("22396961", "22396963", "22396965", "22396969", "22396973","22397057","22397059","22397061","22397065","22397067"): {
+    ("22396961", "22396963", "22396965", "22396969", "22396973","22397057","22397059","22397061","22397063","22397065","22397067"): {
         "rationale": ["off", "on"],
         "queries": [{}, {"query_type":"run_status"}],
+        "calculate": {
+            "get": [
+                {
+                    "lvalue": "[total_elec_value]",
+                    "rvalue": "float([total_elec]) / 1000"
+                },
+            ],
+        },
         "centralized": [],
         "entities": {
             Platform.CLIMATE: {
@@ -1745,13 +2004,152 @@ DEVICE_MAPPING = {
                     "device_class": SensorDeviceClass.WIND_SPEED,
                     "unit_of_measurement": "%",
                     "state_class": SensorStateClass.MEASUREMENT
+                },
+                "total_elec_value": {
+                    "device_class": SensorDeviceClass.ENERGY,
+                    "unit_of_measurement": "kWh",
+                    "state_class": SensorStateClass.TOTAL_INCREASING
                 }
             },
             Platform.SWITCH: {
                 "power": {
                     "device_class": SwitchDeviceClass.SWITCH,
                 },
+                "follow_body_sense": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "command": {"follow_body_sense_enable": 1},
+                    "rationale": ["off", "on"],
+                },
             },
+        }
+    },
+    # Kitchen central AC (CAC36QN1E1, subtype '1', sn8 22397091).
+    # Shares the Colmo Turing thermostat with the other indoor units, and additionally exposes the
+    # kitchen-only cooking helpers: prepare_food (备菜), quick_fry (爆炒), quick_prepare_food_angle (备菜角度).
+    # The switches/sensors of default_central_air_conditioner are kept so the already-registered
+    # entities of this unit stay available after switching to this mapping.
+    "22397091": {
+        "rationale": ["off", "on"],
+        "queries": [
+            {},
+            {"query_type": "indoor_temperature"},
+            {"query_type": "indoor_humidity"},
+            {"query_type": "run_status"}
+        ],
+        "calculate": {
+            "get": [
+                {
+                    "lvalue": "[total_elec_value]",
+                    "rvalue": "float([total_elec]) / 1000"
+                },
+            ],
+        },
+        "centralized": [],
+        "entities": {
+            Platform.CLIMATE: {
+                "thermostat": {
+                    "translation_key": "colmo_turing_central_ac_climate",
+                    "power": "power",
+                    "hvac_modes": {
+                        "off": {"power": "off"},
+                        "heat": {"power": "on", "mode": "heat"},
+                        "cool": {"power": "on", "mode": "cool"},
+                        "fan_only": {"power": "on", "mode": "fan"},
+                        "dry": {"power": "on", "mode": "dryauto"},
+                        "auto": {"power": "on", "mode": "dryconstant"},
+                        # Same custom modes as the other Colmo Turing indoor units.
+                    },
+                    "preset_modes": {
+                        "none": {
+                            "energy_save": "off",
+                        },
+                        "sleep": {"energy_save": "on"}
+                    },
+                    "fan_modes": {
+                        "silent": {"wind_speed": 20},
+                        "low": {"wind_speed": 40},
+                        "medium": {"wind_speed": 60},
+                        "high": {"wind_speed": 80},
+                        "full": {"wind_speed": 100},
+                        "auto": {"wind_speed": 102}
+                    },
+                    "target_temperature": ["temperature", "small_temperature"],
+                    "current_temperature": "indoor_temperature",
+                    "target_humidity": "dehumidity",
+                    "current_humidity": "indoor_humidity",
+                    "pre_mode": "mode",
+                    "aux_heat": "ptc",
+                    "min_temp": 16,
+                    "max_temp": 30,
+                    "min_humidity": 45,
+                    "max_humidity": 65,
+                    "temperature_unit": UnitOfTemperature.CELSIUS,
+                    "precision": PRECISION_HALVES,
+                }
+            },
+            Platform.SWITCH: {
+                "fengguan_remove_odor": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "rationale": ["on", "off"],
+                },
+                "power": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                },
+                "prevent_super_cool": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                },
+                "ptc": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "translation_key": "aux_heat",
+                },
+                "follow_body_sense": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "command": {"follow_body_sense_enable": 1},
+                    "rationale": ["off", "on"],
+                },
+                "prepare_food": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "rationale": [0, 1],
+                },
+                "quick_fry": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "rationale": [0, 1],
+                },
+            },
+            Platform.NUMBER: {
+                "quick_prepare_food_angle": {
+                    "min": 0,
+                    "max": 100,
+                    "step": 1,
+                    "unit_of_measurement": "%",
+                },
+            },
+            Platform.SENSOR: {
+                "mode": {
+                    "device_class": SensorDeviceClass.ENUM,
+                },
+                "indoor_temperature": {
+                    "device_class": SensorDeviceClass.TEMPERATURE,
+                    "unit_of_measurement": UnitOfTemperature.CELSIUS,
+                    "state_class": SensorStateClass.MEASUREMENT,
+                    "translation_key": "cur_temperature"
+                },
+                "indoor_humidity": {
+                    "device_class": SensorDeviceClass.HUMIDITY,
+                    "unit_of_measurement": "%",
+                    "state_class": SensorStateClass.MEASUREMENT
+                },
+                "total_elec_value": {
+                    "device_class": SensorDeviceClass.ENERGY,
+                    "unit_of_measurement": "kWh",
+                    "state_class": SensorStateClass.TOTAL_INCREASING
+                },
+                "wind_speed_real": {
+                    "device_class": SensorDeviceClass.WIND_SPEED,
+                    "unit_of_measurement": "%",
+                    "state_class": SensorStateClass.MEASUREMENT
+                }
+            }
         }
     },
     "23096653": {
@@ -1817,14 +2215,11 @@ DEVICE_MAPPING = {
                 "ptc": {
                     "device_class": SwitchDeviceClass.SWITCH,
                     "translation_key": "aux_heat",
-                }
-            },
-            Platform.SELECT: {
+                },
                 "follow_body_sense": {
-                    "options": {
-                        "on": {"follow_body_sense": "on", "follow_body_sense_enable": 1},
-                        "off": {"follow_body_sense": "off", "follow_body_sense_enable": 1},
-                    }
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "command": {"follow_body_sense_enable": 1},
+                    "rationale": ["off", "on"],
                 }
             },
             Platform.SENSOR: {
@@ -1903,6 +2298,11 @@ DEVICE_MAPPING = {
                 "ptc": {
                     "device_class": SwitchDeviceClass.SWITCH,
                     "translation_key": "aux_heat",
+                },
+                "follow_body_sense": {
+                    "device_class": SwitchDeviceClass.SWITCH,
+                    "command": {"follow_body_sense_enable": 1},
+                    "rationale": ["off", "on"],
                 }
             },
             Platform.SELECT: {
@@ -1921,12 +2321,6 @@ DEVICE_MAPPING = {
                         "silent": {"new_wind_model_exhaust_switch": "on", "new_wind_model_exhaust_wind": "20"},
                         "high": {"new_wind_model_exhaust_switch": "on", "new_wind_model_exhaust_wind": "80"},
                         "full": {"new_wind_model_exhaust_switch": "on", "new_wind_model_exhaust_wind": "100"}
-                    }
-                },
-                "follow_body_sense": {
-                    "options": {
-                        "on": {"follow_body_sense": "on", "follow_body_sense_enable": 1},
-                        "off": {"follow_body_sense": "off", "follow_body_sense_enable": 1},
                     }
                 }
             },
@@ -2017,12 +2411,7 @@ DEVICE_MAPPING = {
                     {"query_type": "wind_swing_ud_angle"}, {"query_type": "wind_swing_lr_angle"}],
         "centralized": ["buzzer"],
         "calculate":{
-            "get": [
-                {
-                    "lvalue": "[screen_display]",
-                    "rvalue": "[screen_display_now]"
-                },
-            ],
+            "get": [],
             "set": []
         },
         "entities": {
@@ -2100,6 +2489,12 @@ DEVICE_MAPPING = {
                 "screen_display": {
                     "device_class": SwitchDeviceClass.SWITCH,
                     "translation_key": "screen_close",
+                    # Read state from screen_display_now when reported (string
+                    # or numeric, device dependent). Write numeric 0/100 unless
+                    # the device decodes screen_display as an on/off string, in
+                    # which case the wire format is mirrored.
+                    "state_attribute": "screen_display_now",
+                    "rationale": [0, 100],
                 },
                 "prevent_straight_wind": {
                     "device_class": SwitchDeviceClass.SWITCH,
@@ -2139,12 +2534,7 @@ DEVICE_MAPPING = {
                     {"query_type": "wind_swing_ud_angle"}, {"query_type": "wind_swing_lr_angle"}],
         "centralized": ["buzzer"],
         "calculate":{
-            "get": [
-                {
-                    "lvalue": "[screen_display]",
-                    "rvalue": "[screen_display_now]"
-                },
-            ],
+            "get": [],
             "set": []
         },
         "entities": {
@@ -2230,6 +2620,12 @@ DEVICE_MAPPING = {
                 "screen_display": {
                     "device_class": SwitchDeviceClass.SWITCH,
                     "translation_key": "screen_close",
+                    # Read state from screen_display_now when reported (string
+                    # or numeric, device dependent). Write numeric 0/100 unless
+                    # the device decodes screen_display as an on/off string, in
+                    # which case the wire format is mirrored.
+                    "state_attribute": "screen_display_now",
+                    "rationale": [0, 100],
                 },
                 "prevent_super_cool": {
                     "device_class": SwitchDeviceClass.SWITCH,
@@ -2260,3 +2656,11 @@ DEVICE_MAPPING = {
         }
     }
 }
+
+# Issue #263: Midea Breezeless (subtype 8, smartProductId 10006481 /
+# T_0000_AC_10006481_*.lua). Same sn8 placeholder "00000Q1F" as subtype 524;
+# subtype is the reliable key. Based on default plus LED screen_display switch.
+_breezeless_subtype_8 = deepcopy(DEVICE_MAPPING["default"])
+_breezeless_subtype_8["entities"][Platform.SWITCH]["screen_display"] = _SCREEN_DISPLAY_SWITCH
+DEVICE_MAPPING[("subtype", 8)] = _breezeless_subtype_8
+

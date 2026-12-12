@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from homeassistant.components.switch import SwitchDeviceClass
 from homeassistant.const import Platform, UnitOfTime, UnitOfArea
 from homeassistant.components.sensor import SensorStateClass, SensorDeviceClass
@@ -55,6 +57,7 @@ DEVICE_MAPPING = {
             Platform.SELECT: {
                 "set_status": {
                     "command": {"work_status": "disturb"},
+                    "status_key": "set_status",
                     "options": {
                         "on": {
                             "disturb_switch": "on",
@@ -76,6 +79,7 @@ DEVICE_MAPPING = {
                 },
                 "fan_setting": {
                     "command": {"work_status": "switch"},
+                    "include_current": ["fan_level", "water_level"],
                     "options": {
                         "off": {"fan_level": "off"},
                         "soft": {"fan_level": "soft"},
@@ -87,8 +91,9 @@ DEVICE_MAPPING = {
                 },
                 "water_level": {
                     "command": {"work_status": "switch"},
+                    "include_current": ["fan_level", "water_level"],
                     "options": {
-                        "dry": {"water_level": "dry"},
+                        "dry": {"water_level": "off"},
                         "low": {"water_level": "low"},
                         "normal": {"water_level": "normal"},
                         "high": {"water_level": "high"}
@@ -105,6 +110,7 @@ DEVICE_MAPPING = {
                 "work_mode": {
                     "command": {"work_status": "work"},
                     "options": {
+                        "none": {"work_mode": "none"},
                         "sweep_and_mop": {"work_mode": "sweep_and_mop"},
                         "sweep": {"work_mode": "sweep"},
                         "mop": {"work_mode": "mop"},
@@ -299,3 +305,25 @@ DEVICE_MAPPING = {
         }
     }
 }
+
+# i5C (sn8 530VR0Y0, plugin T_0000_B8_10006689): the Lua has no "switch" control,
+# suction and water level are set together in one frame via work_status "setup".
+# Its FAN_LEVEL_CODE only knows off/low/normal/high; anything else falls back to normal.
+_I5C_FAN_LEVELS = {
+    "low": {"fan_level": "low"},
+    "normal": {"fan_level": "normal"},
+    "high": {"fan_level": "high"},
+}
+_i5c = deepcopy(DEVICE_MAPPING["default"])
+_i5c["entities"][Platform.VACUUM]["vacuum"]["fan_speeds"] = {
+    "command": {"work_status": "setup"},
+    "include_current": ["fan_level", "water_level"],
+    "options": _I5C_FAN_LEVELS,
+}
+for _key in ("fan_setting", "water_level"):
+    _i5c["entities"][Platform.SELECT][_key]["command"] = {"work_status": "setup"}
+_i5c["entities"][Platform.SELECT]["fan_setting"]["options"] = {
+    "off": {"fan_level": "off"},
+    **_I5C_FAN_LEVELS,
+}
+DEVICE_MAPPING["530VR0Y0"] = _i5c
