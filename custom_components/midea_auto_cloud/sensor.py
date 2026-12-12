@@ -78,6 +78,11 @@ def _per_device_hook(
     for key, ecfg in EXTRA_SENSORS.items():
         if key in existing:
             continue
+        # energy_need lives in the AC 0x10/0x12 status; the water module does
+        # not expose it, so do not create permanently unknown entities there.
+        if key in ("energy_need", "indoor_energy_need"):
+            if getattr(device, "category", None) != "central-air-conditioner":
+                continue
         devs.append(
             MideaSensorEntity(coordinator, device, manufacturer, rationale, key, ecfg)
         )

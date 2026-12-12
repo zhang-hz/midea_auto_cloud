@@ -573,6 +573,24 @@ class MiedaDevice(threading.Thread):
         data = self._security.encode_8370(data, msg_type)
         self._send_message_v2(data)
 
+    async def _refresh_out_run_status_raw(self, actual_query) -> bool:
+        """Fetch the raw 0x30 reply so extra_fields can decode it.
+
+        The normal cloud status response is already parsed and contains no raw
+        bytes; only transparent/send carries them.  Restrict the extra request
+        to out_run_status so we do not add a transparent query for every
+        status query.
+        """
+        if self._device_type not in (0xAC, 0x44) or self._lua_runtime is None:
+            return False
+        if not isinstance(actual_query, dict):
+            return False
+        if actual_query.get("query_type") != "out_run_status":
+            return False
+        if query_cmd := await self._lua_runtime.async_build_query(actual_query):
+            return await self._build_send(query_cmd)
+        return False
+
     async def _build_send(self, cmd: str) -> bool:
         MideaLogger.debug(f"Sending: {cmd.lower()}")
         bytes_cmd = bytes.fromhex(cmd)
@@ -612,6 +630,8 @@ class MiedaDevice(threading.Thread):
                         ):
                             self._parse_cloud_message(status)
                             any_success = True
+                            if await self._refresh_out_run_status_raw(actual_query):
+                                any_success = True
                         elif cloud.lua_status_analysis_error:
                             self._skipped_queries.add(query_sig)
                             MideaLogger.warning(
@@ -631,6 +651,8 @@ class MiedaDevice(threading.Thread):
                         ):
                             self._parse_cloud_message(status)
                             any_success = True
+                            if await self._refresh_out_run_status_raw(actual_query):
+                                any_success = True
                         elif cloud.lua_status_analysis_error:
                             self._skipped_queries.add(query_sig)
                             MideaLogger.warning(
