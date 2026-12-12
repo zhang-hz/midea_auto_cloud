@@ -157,5 +157,6 @@ decrypt_lua.py
 test.py
 test_cloud.py
 *.lua
+!custom_components/midea_auto_cloud/tests/fixtures/*.lua
 
 time.py

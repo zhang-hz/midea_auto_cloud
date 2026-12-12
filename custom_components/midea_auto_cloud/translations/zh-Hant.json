@@ -62,7 +62,10 @@
     "step": {
       "init": {
         "data": {
-          "option": "選項"
+          "option": "選項",
+          "debug_save_messages": "儲存除錯報文",
+          "transparent_polling": "透明輪詢（原始查詢）",
+          "dump_raw_frames": "轉儲原始報文"
         },
         "title": "設定"
       },
@@ -3324,6 +3327,27 @@
           "8": "待機",
           "32": "待機"
         }
+      },
+      "comp_target_freq": {
+        "name": "壓縮機目標頻率"
+      },
+      "comp_actual_freq": {
+        "name": "壓縮機實際頻率"
+      },
+      "outdoor_fan_speed": {
+        "name": "室外風機轉速"
+      },
+      "exhaust_temp": {
+        "name": "排氣溫度"
+      },
+      "current_a": {
+        "name": "壓縮機電流"
+      },
+      "energy_need": {
+        "name": "能力需求"
+      },
+      "indoor_energy_need": {
+        "name": "室內能力需求"
       }
     },
     "light": {

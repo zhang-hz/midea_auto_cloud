@@ -62,7 +62,10 @@
     "step": {
       "init": {
         "data": {
-          "option": "Option"
+          "option": "Option",
+          "debug_save_messages": "Save raw debug messages",
+          "transparent_polling": "Transparent polling (raw queries)",
+          "dump_raw_frames": "Dump raw frames"
         },
         "title": "Configure"
       },
@@ -3324,6 +3327,27 @@
           "8": "Standby",
           "32": "Standby"
         }
+      },
+      "comp_target_freq": {
+        "name": "Compressor target frequency"
+      },
+      "comp_actual_freq": {
+        "name": "Compressor actual frequency"
+      },
+      "outdoor_fan_speed": {
+        "name": "Outdoor fan speed"
+      },
+      "exhaust_temp": {
+        "name": "Exhaust temperature"
+      },
+      "current_a": {
+        "name": "Compressor current"
+      },
+      "energy_need": {
+        "name": "Capacity demand"
+      },
+      "indoor_energy_need": {
+        "name": "Indoor capacity demand"
       }
     },
     "light": {

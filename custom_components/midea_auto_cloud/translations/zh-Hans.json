@@ -62,7 +62,10 @@
     "step": {
       "init": {
         "data": {
-          "option": "操作"
+          "option": "操作",
+          "debug_save_messages": "保存调试报文",
+          "transparent_polling": "透明轮询（原始查询）",
+          "dump_raw_frames": "转储原始报文"
         },
         "title": "选项"
       },
@@ -3657,6 +3660,27 @@
           "8": "待机",
           "32": "待机"
         }
+      },
+      "comp_target_freq": {
+        "name": "压缩机目标频率"
+      },
+      "comp_actual_freq": {
+        "name": "压缩机实际频率"
+      },
+      "outdoor_fan_speed": {
+        "name": "外风机转速"
+      },
+      "exhaust_temp": {
+        "name": "排气温度"
+      },
+      "current_a": {
+        "name": "压缩机电流"
+      },
+      "energy_need": {
+        "name": "能力需求"
+      },
+      "indoor_energy_need": {
+        "name": "室内能力需求"
       }
     },
     "light": {

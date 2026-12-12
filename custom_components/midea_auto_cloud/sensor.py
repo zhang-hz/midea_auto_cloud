@@ -1,11 +1,91 @@
-from homeassistant.components.sensor import SensorEntity
-from homeassistant.const import Platform, UnitOfTemperature
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.const import (
+    Platform,
+    UnitOfElectricCurrent,
+    UnitOfFrequency,
+    UnitOfTemperature,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .midea_entity import MideaEntity
 from .platform_setup import async_setup_platform_entities
+
+
+# Values decoded from the 0x30 frame in core/extra_fields.py (plus the official
+# ``energy_need`` values where the vendor codec provides them).  They are added
+# on top of the mapping's own sensors; existing mapping entries win.
+EXTRA_SENSORS: dict[str, dict] = {
+    "comp_target_freq": {
+        "translation_key": "comp_target_freq",
+        "device_class": SensorDeviceClass.FREQUENCY,
+        "unit_of_measurement": UnitOfFrequency.HERTZ,
+        "state_class": SensorStateClass.MEASUREMENT,
+        "suggested_display_precision": 0,
+    },
+    "comp_actual_freq": {
+        "translation_key": "comp_actual_freq",
+        "device_class": SensorDeviceClass.FREQUENCY,
+        "unit_of_measurement": UnitOfFrequency.HERTZ,
+        "state_class": SensorStateClass.MEASUREMENT,
+        "suggested_display_precision": 0,
+    },
+    "outdoor_fan_speed": {
+        "translation_key": "outdoor_fan_speed",
+        "state_class": SensorStateClass.MEASUREMENT,
+        "suggested_display_precision": 0,
+        "icon": "mdi:fan",
+    },
+    "exhaust_temp": {
+        "translation_key": "exhaust_temp",
+        "device_class": SensorDeviceClass.TEMPERATURE,
+        "unit_of_measurement": UnitOfTemperature.CELSIUS,
+        "state_class": SensorStateClass.MEASUREMENT,
+        "suggested_display_precision": 0,
+    },
+    "current_a": {
+        "translation_key": "current_a",
+        "device_class": SensorDeviceClass.CURRENT,
+        "unit_of_measurement": UnitOfElectricCurrent.AMPERE,
+        "state_class": SensorStateClass.MEASUREMENT,
+        "suggested_display_precision": 1,
+    },
+    "energy_need": {
+        "translation_key": "energy_need",
+        "state_class": SensorStateClass.MEASUREMENT,
+        "suggested_display_precision": 0,
+        "icon": "mdi:gauge",
+    },
+    "indoor_energy_need": {
+        "translation_key": "indoor_energy_need",
+        "state_class": SensorStateClass.MEASUREMENT,
+        "suggested_display_precision": 0,
+        "icon": "mdi:gauge",
+    },
+}
+EXTRA_SENSOR_DEVICE_TYPES = (0xAC, 0x44)
+
+
+def _per_device_hook(
+    devs: list, coordinator, device, manufacturer, rationale, config
+) -> None:
+    """Add compressor/outdoor sensors missing from the device mapping."""
+    if device is None or device.device_type not in EXTRA_SENSOR_DEVICE_TYPES:
+        return
+    existing = set(
+        ((config.get("entities") or {}).get(Platform.SENSOR) or {}).keys()
+    )
+    for key, ecfg in EXTRA_SENSORS.items():
+        if key in existing:
+            continue
+        devs.append(
+            MideaSensorEntity(coordinator, device, manufacturer, rationale, key, ecfg)
+        )
 
 
 async def async_setup_entry(
@@ -22,6 +102,7 @@ async def async_setup_entry(
         lambda coordinator, device, manufacturer, rationale, entity_key, ecfg: MideaSensorEntity(
             coordinator, device, manufacturer, rationale, entity_key, ecfg
         ),
+        per_device_hook=_per_device_hook,
     )
 
 

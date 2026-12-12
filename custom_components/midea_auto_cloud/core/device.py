@@ -111,6 +111,8 @@ class MiedaDevice(threading.Thread):
         self._debug_save_dir = None
         self._debug_save_max_pairs = 1000
         self._transparent_polling = False
+        self._dump_raw_frames = False
+        self._dump_raw_dir = None
 
     async def async_init_lua_runtime(self) -> None:
         """Load the device Lua codec in a worker thread (dofile is blocking)."""
@@ -316,6 +318,26 @@ class MiedaDevice(threading.Thread):
                             os.remove(fpath)
         except Exception as e:
             MideaLogger.warning(f"Debug save: cleanup failed: {e}")
+
+    def _dump_raw_frame(self, raw_hex: str, source: str) -> None:
+        """Append one raw frame to the per-device JSONL dump.
+
+        ``source`` is ``tx`` (query/control sent to the cloud), ``rx`` (cloud
+        reply) or ``lan_rx`` (frame received on the local socket).  The file is
+        written only when the ``dump_raw_frames`` option is enabled.
+        """
+        if not self._dump_raw_frames or not self._dump_raw_dir:
+            return
+        from datetime import datetime
+
+        from .frame_dump import append_frame, make_frame_record
+        try:
+            record = make_frame_record(
+                raw_hex, source, self._device_type, now=datetime.now()
+            )
+            append_frame(self._dump_raw_dir, record)
+        except Exception as e:
+            MideaLogger.warning(f"Frame dump failed: {e}")
 
     @staticmethod
     def _formula_attribute_names(formula: str) -> list[str]:
@@ -672,9 +694,10 @@ class MiedaDevice(threading.Thread):
                             any_success = True
                             if self._debug_save_messages:
                                 self._save_debug_message(status, dict(self._attributes), source="cloud")
-                            # Transparent polling: also push a raw Lua query so
-                            # fields the cloud decoder hides stay fresh.
-                            if self._transparent_polling and self._lua_runtime is not None:
+                            # Transparent polling / frame dump: also push a raw
+                            # Lua query so the reply carries the bytes the
+                            # cloud decoder hides (and can be dumped).
+                            if (self._transparent_polling or self._dump_raw_frames) and self._lua_runtime is not None:
                                 if query_cmd := await self._lua_runtime.async_build_query(actual_query):
                                     if await self._build_send(query_cmd):
                                         any_success = True
@@ -699,7 +722,7 @@ class MiedaDevice(threading.Thread):
                             any_success = True
                             if self._debug_save_messages:
                                 self._save_debug_message(status, dict(self._attributes), source="cloud")
-                            if self._transparent_polling and self._lua_runtime is not None:
+                            if (self._transparent_polling or self._dump_raw_frames) and self._lua_runtime is not None:
                                 if query_cmd := await self._lua_runtime.async_build_query(actual_query):
                                     if await self._build_send(query_cmd):
                                         any_success = True
@@ -787,6 +810,7 @@ class MiedaDevice(threading.Thread):
                 if payload_len % 16 == 0:
                     decrypted = self._security.aes_decrypt(cryptographic)
                     MideaLogger.debug(f"Received: {decrypted.hex().lower()}")
+                    self._dump_raw_frame(decrypted.hex(), "lan_rx")
                     if status := self._lua_runtime.decode_status(decrypted.hex()):
                         MideaLogger.debug(f"Decoded: {status}")
                         if self._debug_save_messages:
@@ -815,12 +839,17 @@ class MiedaDevice(threading.Thread):
         """
         if self._cloud is None:
             return False
+        self._dump_raw_frame(data.hex(), "tx")
         reply = await self._cloud.send_cloud(self._device_id, data)
         if reply is True:
             return True
         if reply:
             if self._lua_runtime is not None:
-                reply_hex = dec_string_to_bytes(reply).hex()
+                if isinstance(reply, (bytes, bytearray)):
+                    reply_hex = bytes(reply).hex()
+                else:
+                    reply_hex = dec_string_to_bytes(reply).hex()
+                self._dump_raw_frame(reply_hex, "rx")
                 if reply_dec := await self._lua_runtime.async_decode_status(reply_hex):
                     MideaLogger.debug(f"Decoded: {reply_dec}")
                     result = self._parse_cloud_message(reply_dec, update=False)
