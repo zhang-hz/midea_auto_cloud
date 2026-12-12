@@ -64,7 +64,6 @@ class MideaDataUpdateCoordinator(DataUpdateCoordinator[MideaDeviceData]):
         self._polling = False
         # 连续轮询失败计数：会话失效/设备离线时不再假装一切正常
         self._consecutive_poll_failures = 0
-        self._sync_debug_save()
 
     async def _async_setup(self) -> None:
         """Set up the coordinator."""
@@ -341,30 +340,6 @@ class MideaDataUpdateCoordinator(DataUpdateCoordinator[MideaDeviceData]):
             if elapsed < poll_interval:
                 return False
         return True
-
-    def _sync_debug_save(self) -> None:
-        import os
-        enabled = self.config_entry.options.get("debug_save_messages", False)
-        if enabled:
-            save_dir = os.path.join(self.hass.config.path(), "midea_debug", str(self._device_id))
-            self.device._debug_save_messages = True
-            self.device._debug_save_dir = save_dir
-        else:
-            self.device._debug_save_messages = False
-            self.device._debug_save_dir = None
-        self.device._transparent_polling = self.config_entry.options.get("transparent_polling", False)
-        self.device._dump_raw_frames = bool(
-            self.config_entry.options.get("dump_raw_frames", False)
-        )
-        if self.device._dump_raw_frames:
-            self.device._dump_raw_dir = os.path.join(
-                self.hass.config.path(),
-                "midea_debug",
-                "frames",
-                str(self._device_id),
-            )
-        else:
-            self.device._dump_raw_dir = None
 
     async def _poll_cloud_stats(self) -> None:
         """轮询云端统计（空调电量、洗衣机/洗碗机水电等）。"""

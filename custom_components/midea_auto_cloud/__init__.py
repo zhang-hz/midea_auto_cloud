@@ -301,22 +301,12 @@ async def load_device_config(
     try:
         from .device_mapping._cloud_stats import merge_cloud_stats_mapping
     except ImportError:
-        merged = json_data
-    else:
-        merged = merge_cloud_stats_mapping(json_data, device_type) or json_data
-
-    # 0x30 (outdoor unit) data is not part of the default queries; add it so
-    # the compressor/outdoor fields can be decoded. T0xAC/T0x44 codecs support
-    # the "out_run_status" query type.
-    from .core.query_utils import ensure_out_run_status_query
-
-    return ensure_out_run_status_query(merged, device_type)
+        return json_data
+    return merge_cloud_stats_mapping(json_data, device_type)
 
 
 async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry):
     device_id = config_entry.data.get(CONF_DEVICE_ID)
-    # Sync debug save for per-device or account entries
-    accounts = hass.data.get(DOMAIN, {}).get("accounts", {})
     if device_id is not None:
         ip_address = config_entry.options.get(
             CONF_IP_ADDRESS, None
@@ -330,20 +320,6 @@ async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry):
                 device.set_ip_address(ip_address)
             if refresh_interval is not None:
                 device.set_refresh_interval(refresh_interval)
-    # Sync debug save: for account entries, sync all its coordinators;
-    # for per-device entries, find and sync the matching coordinator.
-    if device_id is not None:
-        for bucket in accounts.values():
-            coord = bucket.get("coordinator_map", {}).get(device_id)
-            if coord:
-                coord._sync_debug_save()
-                break
-    else:
-        bucket = accounts.get(config_entry.entry_id)
-        if bucket:
-            for coord in bucket.get("coordinator_map", {}).values():
-                # Each coordinator applies this entry's options to its own device.
-                coord._sync_debug_save()
 
 
 def _write_lua_support_file(path: str, content: str) -> None:
@@ -733,9 +709,6 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry):
         except Exception as e:
             MideaLogger.error(f"Fetch appliances failed: {e}")
         await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
-        config_entry.async_on_unload(
-            config_entry.add_update_listener(update_listener)
-        )
         return True
 
 

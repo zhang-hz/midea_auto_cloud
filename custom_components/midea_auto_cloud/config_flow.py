@@ -404,34 +404,17 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None, error=None):
         """初始化选项流程"""
         if user_input is not None:
-            debug_options = {
-                "debug_save_messages": user_input.get("debug_save_messages", False),
-                "transparent_polling": user_input.get("transparent_polling", False),
-                "dump_raw_frames": user_input.get("dump_raw_frames", False),
-            }
             if user_input["option"] == "change_credentials":
-                self._pending_options = debug_options
                 return await self.async_step_change_credentials()
             if user_input["option"] == "mapping_override":
-                self._pending_options = debug_options
                 return await self.async_step_mapping_select_device()
 
-            return self.async_create_entry(
-                title="",
-                data=debug_options
-            )
-
-        current_options = self._config_entry.options or {}
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
-                vol.Required("option", default="save"): SelectSelector(
+                vol.Required("option", default="change_credentials"): SelectSelector(
                     SelectSelectorConfig(
                         options=[
-                            SelectOptionDict(
-                                value="save",
-                                label="保存设置 / Save options",
-                            ),
                             SelectOptionDict(
                                 value="change_credentials",
                                 label="修改账号密码 / Change credentials",
@@ -443,19 +426,10 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                         ],
                         mode=SelectSelectorMode.LIST,
                     )
-                ),
-                vol.Optional("debug_save_messages", default=current_options.get("debug_save_messages", False)): bool,
-                vol.Optional("transparent_polling", default=current_options.get("transparent_polling", False)): bool,
-                vol.Optional("dump_raw_frames", default=current_options.get("dump_raw_frames", False)): bool,
+                )
             }),
             errors=error or {},
         )
-
-    def _merged_options(self) -> dict:
-        """Keep existing options when a sub-flow saves without new options."""
-        options = dict(self._config_entry.options or {})
-        options.update(getattr(self, "_pending_options", None) or {})
-        return options
 
     def _device_options(self) -> list[SelectOptionDict]:
         bucket = (
@@ -484,7 +458,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
     async def _finish_mapping_and_reload(self):
         await self.hass.config_entries.async_reload(self._config_entry.entry_id)
-        return self.async_create_entry(title="", data=self._merged_options())
+        return self.async_create_entry(title="", data={})
 
     async def async_step_mapping_select_device(self, user_input=None):
         errors: dict[str, str] = {}
@@ -727,7 +701,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                         title=new_title,
                         data=current_data
                     )
-                    return self.async_create_entry(title="", data=self._merged_options())
+                    return self.async_create_entry(title="", data={})
                 else:
                     errors["base"] = "login_failed"
             except Exception as e:

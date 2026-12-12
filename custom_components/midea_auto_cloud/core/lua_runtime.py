@@ -6,7 +6,6 @@ import traceback
 
 import lupa
 
-from .extra_fields import extract_extra_fields
 from .logger import MideaLogger
 
 
@@ -29,7 +28,7 @@ class LuaRuntime:
 
         # 设置Lua路径，包含cjson.lua和bit.lua的目录
         lua_dir = os.path.dirname(os.path.abspath(file))
-        self._runtimes.execute(f'package.path = package.path .. ";{lua_dir.replace(chr(92), chr(47))}/?.lua"')
+        self._runtimes.execute(f'package.path = package.path .. ";{lua_dir}/?.lua"')
 
         # 加载必需的Lua库
         try:
@@ -168,12 +167,7 @@ class MideaCodec(LuaRuntime):
         try:
             result = self.data_to_json(json_str)
             status = json.loads(result)
-            decoded = status.get("status", {})
-            # Only append fields the vendor codec did not return; official
-            # values (0, false, "off", ...) are never overwritten.
-            for key, value in extract_extra_fields(self._device_type, data).items():
-                decoded.setdefault(key, value)
-            return decoded
+            return status.get("status")
         except lupa.LuaError as e:
             MideaLogger.error(f"LuaRuntimeError in decode_status {data}: {repr(e)}")
         return None
