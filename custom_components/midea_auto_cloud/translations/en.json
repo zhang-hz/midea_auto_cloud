@@ -65,8 +65,7 @@
           "option": "Option",
           "debug_save_messages": "Save raw debug messages",
           "transparent_polling": "Transparent polling (raw queries)",
-          "dump_raw_frames": "Dump raw frames",
-          "extended_queries": "Extended diagnostic queries"
+          "dump_raw_frames": "Dump raw frames"
         },
         "title": "Configure"
       },

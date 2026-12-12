@@ -53,21 +53,5 @@ class QueryUtilsTest(unittest.TestCase):
         ensure_out_run_status_query(mapping, 0xAC)
         self.assertEqual(mapping["queries"], ("run_status",))
 
-    def test_extended_queries_disabled(self):
-        base = [{}]
-        result = query_utils.queries_with_extended(base, False)
-        self.assertEqual(result, base)
-        self.assertIsNot(result, base)
-
-    def test_extended_queries_added_once(self):
-        base = [{}, {"query_type": "31_query"}]
-        result = query_utils.queries_with_extended(base, True)
-        types = [q.get("query_type") for q in result]
-        self.assertEqual(types.count("31_query"), 1)
-        for query in query_utils.EXTENDED_QUERIES:
-            self.assertIn(query["query_type"], types)
-        self.assertEqual(types[:2], [None, "31_query"])
-
-
 if __name__ == "__main__":
     unittest.main()

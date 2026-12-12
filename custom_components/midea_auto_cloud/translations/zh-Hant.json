@@ -65,8 +65,7 @@
           "option": "選項",
           "debug_save_messages": "儲存除錯報文",
           "transparent_polling": "透明輪詢（原始查詢）",
-          "dump_raw_frames": "轉儲原始報文",
-          "extended_queries": "擴展診斷查詢"
+          "dump_raw_frames": "轉儲原始報文"
         },
         "title": "設定"
       },

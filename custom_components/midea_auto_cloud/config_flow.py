@@ -408,7 +408,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 "debug_save_messages": user_input.get("debug_save_messages", False),
                 "transparent_polling": user_input.get("transparent_polling", False),
                 "dump_raw_frames": user_input.get("dump_raw_frames", False),
-                "extended_queries": user_input.get("extended_queries", False),
             }
             if user_input["option"] == "change_credentials":
                 self._pending_options = debug_options
@@ -448,7 +447,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 vol.Optional("debug_save_messages", default=current_options.get("debug_save_messages", False)): bool,
                 vol.Optional("transparent_polling", default=current_options.get("transparent_polling", False)): bool,
                 vol.Optional("dump_raw_frames", default=current_options.get("dump_raw_frames", False)): bool,
-                vol.Optional("extended_queries", default=current_options.get("extended_queries", False)): bool,
             }),
             errors=error or {},
         )

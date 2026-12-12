@@ -65,8 +65,7 @@
           "option": "操作",
           "debug_save_messages": "保存调试报文",
           "transparent_polling": "透明轮询（原始查询）",
-          "dump_raw_frames": "转储原始报文",
-          "extended_queries": "扩展诊断查询"
+          "dump_raw_frames": "转储原始报文"
         },
         "title": "选项"
       },

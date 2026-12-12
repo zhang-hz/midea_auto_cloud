@@ -353,9 +353,6 @@ class MideaDataUpdateCoordinator(DataUpdateCoordinator[MideaDeviceData]):
             self.device._debug_save_messages = False
             self.device._debug_save_dir = None
         self.device._transparent_polling = self.config_entry.options.get("transparent_polling", False)
-        self.device.set_extended_queries(
-            bool(self.config_entry.options.get("extended_queries", False))
-        )
         self.device._dump_raw_frames = bool(
             self.config_entry.options.get("dump_raw_frames", False)
         )
