@@ -62,18 +62,23 @@ class CodecExtraFieldsTest(unittest.TestCase):
         self.assertEqual(decoded["comp_target_freq"], 0)
 
     def test_extra_fields_are_added(self):
-        body = bytes(range(0x10, 0x20))
-        decoded = self.codec.decode_status(_frame(0x30, body))
+        body = bytearray(91)
+        body[10] = 38
+        body[11] = 38
+        body[28] = 135
+        body[52] = 135
+        body[54] = 87
+        decoded = self.codec.decode_status(_frame(0x30, bytes(body)))
         self.assertEqual(decoded["comp_target_freq"], 0)  # official wins
-        self.assertEqual(decoded["comp_actual_freq"], 0x12 + 0x13 * 256)
-        self.assertEqual(decoded["outdoor_fan_speed"], 0x14)
-        self.assertEqual(decoded["exhaust_temp"], 0x17)
-        self.assertEqual(decoded["current_a"], 642.4)
+        self.assertEqual(decoded["comp_actual_freq"], 38)
+        self.assertEqual(decoded["outdoor_fan_speed"], 1080)
+        self.assertEqual(decoded["outdoor_fan_speed_set"], 696)
+        self.assertEqual(decoded["eev_opening"], 270)
 
     def test_no_extras_for_other_data_types(self):
         decoded = self.codec.decode_status(_frame(0x10, bytes(range(16))))
         self.assertNotIn("comp_actual_freq", decoded)
-        self.assertNotIn("current_a", decoded)
+        self.assertNotIn("eev_opening", decoded)
 
     def test_no_extras_for_short_0x30_frame(self):
         decoded = self.codec.decode_status(_frame(0x30, b"\x01" * 14))

@@ -69,12 +69,13 @@ def payload(hex_data: str) -> str:
     )
 
 
+# Frame body is filled with 0x10, 0x11, 0x12, ... (see frame()).
 EXPECTED_0X30 = {
-    "comp_target_freq": 0x10 + 0x11 * 256,
-    "comp_actual_freq": 0x12 + 0x13 * 256,
-    "outdoor_fan_speed": 0x14,
-    "exhaust_temp": 0x17,
-    "current_a": round((0x18 + 0x19 * 256) / 10.0, 1),
+    "comp_target_freq": 0x1A,          # body[10]
+    "comp_actual_freq": 0x1B,          # body[11]
+    "outdoor_fan_speed": 0x2C * 8,      # body[28] * 8
+    "outdoor_fan_speed_set": 0x46 * 8,  # body[54] * 8
+    "eev_opening": 0x44 * 2,            # body[52] * 2
 }
 
 

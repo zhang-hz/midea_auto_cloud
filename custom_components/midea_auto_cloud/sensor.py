@@ -5,7 +5,6 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import (
     Platform,
-    UnitOfElectricCurrent,
     UnitOfFrequency,
     UnitOfTemperature,
 )
@@ -37,23 +36,23 @@ EXTRA_SENSORS: dict[str, dict] = {
     },
     "outdoor_fan_speed": {
         "translation_key": "outdoor_fan_speed",
+        "unit_of_measurement": "rpm",
         "state_class": SensorStateClass.MEASUREMENT,
         "suggested_display_precision": 0,
         "icon": "mdi:fan",
     },
-    "exhaust_temp": {
-        "translation_key": "exhaust_temp",
-        "device_class": SensorDeviceClass.TEMPERATURE,
-        "unit_of_measurement": UnitOfTemperature.CELSIUS,
+    "outdoor_fan_speed_set": {
+        "translation_key": "outdoor_fan_speed_set",
+        "unit_of_measurement": "rpm",
         "state_class": SensorStateClass.MEASUREMENT,
         "suggested_display_precision": 0,
+        "icon": "mdi:fan",
     },
-    "current_a": {
-        "translation_key": "current_a",
-        "device_class": SensorDeviceClass.CURRENT,
-        "unit_of_measurement": UnitOfElectricCurrent.AMPERE,
+    "eev_opening": {
+        "translation_key": "eev_opening",
         "state_class": SensorStateClass.MEASUREMENT,
-        "suggested_display_precision": 1,
+        "suggested_display_precision": 0,
+        "icon": "mdi:valve",
     },
     "energy_need": {
         "translation_key": "energy_need",

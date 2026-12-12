@@ -95,6 +95,7 @@ class MiedaDevice(threading.Thread):
         self._refresh_interval = 20
         self._heartbeat_interval = 10
         self._device_connected(connected)
+        self._base_queries = [{}]
         self._queries = [{}]
         # 云端返回 lua analysis exception (1014) 的查询，后续刷新不再重试
         self._skipped_queries: set = set()
@@ -230,7 +231,17 @@ class MiedaDevice(threading.Thread):
         self._refresh_interval = refresh_interval
 
     def set_queries(self, queries: list):
-        self._queries = queries
+        self._base_queries = list(queries)
+        self._queries = list(queries)
+        self._skipped_queries.clear()
+
+    def set_extended_queries(self, enabled: bool):
+        """Append/remove the diagnostic queries without touching the base list."""
+        from .query_utils import queries_with_extended
+
+        self._queries = queries_with_extended(
+            getattr(self, "_base_queries", [{}]), enabled
+        )
         self._skipped_queries.clear()
 
     def set_cloud_queries(self, cloud_queries: dict):

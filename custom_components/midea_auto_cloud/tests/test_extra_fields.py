@@ -23,24 +23,30 @@ def _frame(data_type: int, body: bytes) -> str:
 
 
 class ExtraFieldsTest(unittest.TestCase):
+    def _body(self, **values) -> bytes:
+        body = bytearray(91)
+        for index, value in values.items():
+            body[int(index)] = value
+        return bytes(body)
+
     def test_0x30_fields(self):
-        body = bytes(range(0x10, 0x10 + 16))
+        body = self._body(**{"10": 38, "11": 38, "28": 135, "52": 135, "54": 87})
         fields = extract_extra_fields("T0xAC", _frame(0x30, body))
-        self.assertEqual(fields["comp_target_freq"], 0x10 + 0x11 * 256)
-        self.assertEqual(fields["comp_actual_freq"], 0x12 + 0x13 * 256)
-        self.assertEqual(fields["outdoor_fan_speed"], 0x14)
-        self.assertEqual(fields["exhaust_temp"], 0x17)
-        self.assertEqual(fields["current_a"], round((0x18 + 0x19 * 256) / 10, 1))
+        self.assertEqual(fields["comp_target_freq"], 38)
+        self.assertEqual(fields["comp_actual_freq"], 38)
+        self.assertEqual(fields["outdoor_fan_speed"], 1080)
+        self.assertEqual(fields["outdoor_fan_speed_set"], 696)
+        self.assertEqual(fields["eev_opening"], 270)
 
     def test_other_data_type_is_ignored(self):
-        body = bytes(range(0x10, 0x10 + 16))
+        body = self._body(**{"10": 36, "11": 35})
         self.assertEqual(extract_extra_fields("T0xAC", _frame(0x10, body)), {})
 
     def test_short_body_is_ignored(self):
         self.assertEqual(extract_extra_fields("T0xAC", _frame(0x30, b"\x01" * 14)), {})
 
     def test_unsupported_device_type_is_ignored(self):
-        body = bytes(range(0x10, 0x10 + 16))
+        body = self._body(**{"10": 36, "11": 35})
         self.assertEqual(extract_extra_fields("T0xDB", _frame(0x30, body)), {})
 
     def test_invalid_hex_is_ignored(self):

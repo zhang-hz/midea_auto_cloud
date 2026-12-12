@@ -65,7 +65,8 @@
           "option": "選項",
           "debug_save_messages": "儲存除錯報文",
           "transparent_polling": "透明輪詢（原始查詢）",
-          "dump_raw_frames": "轉儲原始報文"
+          "dump_raw_frames": "轉儲原始報文",
+          "extended_queries": "擴展診斷查詢"
         },
         "title": "設定"
       },
@@ -3348,6 +3349,12 @@
       },
       "indoor_energy_need": {
         "name": "室內能力需求"
+      },
+      "eev_opening": {
+        "name": "電子膨脹閥開度"
+      },
+      "outdoor_fan_speed_set": {
+        "name": "室外風機設定轉速"
       }
     },
     "light": {
