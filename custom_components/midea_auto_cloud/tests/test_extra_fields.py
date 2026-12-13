@@ -47,6 +47,10 @@ class ExtraFieldsTest(unittest.TestCase):
         body = self._body(**{"10": 36, "11": 35})
         self.assertEqual(extract_extra_fields("T0xDB", _frame(0x30, body)), {})
 
+    def test_panel_device_type_is_ignored(self):
+        body = self._body(**{"10": 36, "11": 35})
+        self.assertEqual(extract_extra_fields("T0x44", _frame(0x30, body)), {})
+
     def test_invalid_hex_is_ignored(self):
         self.assertEqual(extract_extra_fields("T0xAC", "not-hex"), {})
 

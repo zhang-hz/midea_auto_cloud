@@ -26,7 +26,7 @@ vapor-injection temperatures) are not part of the cloud 0x30 frame.
 from __future__ import annotations
 
 # Codecs that use dataType = info[6] and BYTE_PROTOCOL_LENGTH = 6.
-_0X30_DEVICE_TYPES = frozenset({"T0xAC", "T0x44"})
+_0X30_DEVICE_TYPES = frozenset({"T0xAC"})
 _DATA_TYPE_OFFSET = 15
 _BODY_START = 16
 _MIN_0X30_BODY_LEN = 15

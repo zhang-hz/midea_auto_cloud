@@ -63,7 +63,7 @@ EXTRA_SENSORS: dict[str, dict] = {
         "icon": "mdi:gauge",
     },
 }
-EXTRA_SENSOR_DEVICE_TYPES = (0xAC, 0x44)
+EXTRA_SENSOR_DEVICE_TYPES = (0xAC,)
 
 
 def _per_device_hook(

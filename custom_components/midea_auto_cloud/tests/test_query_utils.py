@@ -25,11 +25,16 @@ class QueryUtilsTest(unittest.TestCase):
 
     def test_keeps_existing_queries(self):
         mapping = {"queries": [{"query_type": "run_status"}]}
-        ensure_out_run_status_query(mapping, 0x44)
+        ensure_out_run_status_query(mapping, 0xAC)
         self.assertEqual(
             [q.get("query_type") for q in mapping["queries"]],
             ["run_status", "out_run_status"],
         )
+
+    def test_panel_does_not_get_out_run_status(self):
+        mapping = {"queries": [{}]}
+        ensure_out_run_status_query(mapping, 0x44)
+        self.assertEqual(mapping["queries"], [{}])
 
     def test_other_device_untouched(self):
         mapping = {"queries": [{}]}

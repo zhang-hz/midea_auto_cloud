@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 # Codecs that support the "out_run_status" query type (0x30 frame).
-_OUT_RUN_STATUS_DEVICE_TYPES = (0xAC, 0x44)
+_OUT_RUN_STATUS_DEVICE_TYPES = (0xAC,)
 _OUT_RUN_STATUS_QUERY = {"query_type": "out_run_status"}
 
 
